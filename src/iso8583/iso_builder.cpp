@@ -1,5 +1,51 @@
 #include "iso_builder.h"
 
+#include <chrono>
+#include <cstdint>
+#include <ctime>
+#include <iomanip>
+#include <sstream>
+
+namespace {
+
+// FNV-1a 64 bits: estável entre execuções (std::hash não é), para que uma retransmissão
+// do mesmo pedido receba o mesmo código de autorização.
+uint64_t fnv1a(const string& data) {
+    uint64_t hash = 1469598103934665603ULL;
+    for (unsigned char c : data) {
+        hash ^= c;
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+// DE 38: código de autorização do emissor, 6 posições.
+string authorization_code_for(const IsoMessage& request) {
+    const string key = request.mti + "|" + request.get_field(7) + "|" + request.get_field(11) + "|" +
+                       request.get_field(41) + "|" + request.get_field(42) + "|" + request.get_field(4);
+    std::ostringstream out;
+    out << std::setw(6) << std::setfill('0') << (fnv1a(key) % 1000000ULL);
+    return out.str();
+}
+
+// DE 37: Retrieval Reference Number, 12 posições = MMDDhh (do DE 7, ou hora UTC atual) + STAN.
+string retrieval_reference_for(const IsoMessage& request, const string& stan) {
+    string prefix = request.get_field(7).substr(0, 6);
+    if (prefix.length() < 6) {
+        std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        std::ostringstream ts;
+        ts << std::put_time(std::gmtime(&now), "%m%d%H");
+        prefix = ts.str();
+    }
+    string suffix = stan;
+    if (suffix.length() < 6) {
+        suffix.insert(0, 6 - suffix.length(), '0');
+    }
+    return prefix + suffix.substr(suffix.length() - 6);
+}
+
+} // namespace
+
 IsoMessage IsoBuilder::build_response(const IsoMessage& request, const string& response_code) {
     IsoMessage response;
 
@@ -36,6 +82,19 @@ IsoMessage IsoBuilder::build_response(const IsoMessage& request, const string& r
 
     if (request.has_field(41)) {
         response.set_field(41, request.get_field(41));
+    }
+
+    // Aprovação: como na VisaNet real, a resposta traz o código de autorização (DE 38) e o
+    // RRN (DE 37). O switch da adquirente repassa esses dados ao merchant-service, que recusa
+    // venda aprovada sem código de autorização.
+    const bool is_authorization_response = response.mti == "0110" || response.mti == "0210";
+    if (is_authorization_response && response_code == "00") {
+        if (!response.has_field(38)) {
+            response.set_field(38, authorization_code_for(request));
+        }
+        if (!response.has_field(37)) {
+            response.set_field(37, retrieval_reference_for(request, response.get_field(11)));
+        }
     }
 
     return response;
