@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (2026-12-03)
+
+- Authorization responses (0110/0210) with response code `00` now carry DE 38 (authorization code, 6 digits) and DE 37 (RRN, 12 digits = MMDDhh from DE 7 + STAN) when the request does not bring them, as the real VisaNet does.
+- Both values are deterministic for the same request (FNV-1a over MTI, DE 7, DE 11, DE 41, DE 42, DE 4), so a retransmission gets the same authorization code.
+- Why: the acquirer switch (orionpay-switch-adq) forwards DE 38 as the authorization code and the merchant-service now declines approvals without it. Before this change every simulated sale was approved without DE 38.
+
 ## Unreleased (2026-07-16)
 
 - Removed Kafka integration and related source files (src/kafka/*).
