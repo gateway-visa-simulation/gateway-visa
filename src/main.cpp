@@ -4,6 +4,9 @@
 #include <asio.hpp>
 #include "common/logger.h"
 #include "common/config.h"
+#include "common/config_path.h"
+#include <cstdlib>
+#include <filesystem>
 #include "common/thread_pool.h"
 #include "network/tcp_server.h"
 #include "switch/router.h"
@@ -46,7 +49,12 @@ int main() {
         Logger::init();
         LOG_INFO("Starting Visa Gateway Simulator (Refactored PostgreSQL Edition)...");
 
-        Config app_config = Config::load("/mnt/c/Users/chico/CLionProjects/gateway-visa/config.json");
+        // GATEWAY_VISA_CONFIG, senão config.json da pasta atual ou da raiz do projeto (ver config_path.h).
+        const std::string config_path = resolve_config_path(
+            std::getenv("GATEWAY_VISA_CONFIG"),
+            [](const std::string& p) { return std::filesystem::exists(p); });
+        LOG_INFO("Configuração: {}", config_path);
+        Config app_config = Config::load(config_path);
 
         DatabaseManager::getInstance().init(app_config.db_connection_string);
         HSM::getInstance().init();

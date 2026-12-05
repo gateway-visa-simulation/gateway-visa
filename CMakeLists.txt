@@ -105,3 +105,9 @@ target_link_libraries(gateway_visa PRIVATE
         OpenSSL::SSL
         OpenSSL::Crypto
 )
+
+# --- Testes (ctest) ---
+enable_testing()
+add_executable(test_config_path test/test_config_path.cpp)
+target_include_directories(test_config_path PRIVATE src)
+add_test(NAME config_path COMMAND test_config_path)
