@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (2026-12-05)
+
+- The config file is no longer a hard-coded absolute path (`/mnt/c/Users/chico/CLionProjects/gateway-visa/config.json`). Order: `GATEWAY_VISA_CONFIG` env var, then `config.json` in the current directory, then `../config.json` (running from the CMake build folder, as CLion does). The chosen path is logged at startup.
+- Why: the project moved to `Github/projects/oriopay-projects/backend/gateway-visa` and the simulator stopped starting.
+- Tests: `test_config_path` (ctest).
+
 ## Unreleased (2026-12-03)
 
 - Authorization responses (0110/0210) with response code `00` now carry DE 38 (authorization code, 6 digits) and DE 37 (RRN, 12 digits = MMDDhh from DE 7 + STAN) when the request does not bring them, as the real VisaNet does.
