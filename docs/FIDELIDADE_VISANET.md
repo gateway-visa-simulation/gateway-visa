@@ -1,0 +1,68 @@
+# Matriz de fidelidade: simulador × VisaNet
+
+A OrionPay não se conecta à Visa real nesta fase: tudo é testado contra este simulador. **Um teste só prova o que o simulador reproduz com fidelidade.** Esta matriz diz, para cada comportamento da rede, como a VisaNet funciona, o que o simulador e a OrionPay fazem hoje e o que falta. Os itens `SIM-*` estão no backlog do merchant-service (`docs/BACKLOG.md`, Épico 8).
+
+Levantamento de 05/12/2026, no código do `gateway-visa`, do `orionpay-switch-adq`, do `orionpay-merchant-service` e do `orionpay-interchange-visa`.
+
+## Legenda
+
+- **Fiel:** reproduz o comportamento da rede no que importa para o teste.
+- **Simplificado:** existe, mas difere da rede de um jeito que pode esconder defeito.
+- **Falta:** não existe.
+- **Fonte:** de onde vem a descrição da rede real. A especificação técnica da Visa (VisaNet / V.I.P. Base I e Base II) só é entregue a membros; até haver acesso, as regras vêm de fontes públicas e ficam marcadas **[confirmar]** quando dependem dela. Um teste que passa porque simulador e OrionPay erram do mesmo jeito é o maior risco de um simulador escrito por nós: por isso cada linha diz a fonte.
+
+## 1. Autorização (Base I)
+
+| # | Comportamento | VisaNet real | Simulador hoje | OrionPay hoje | Estado | Item |
+|---|---|---|---|---|---|---|
+| 1.1 | Venda com cartão | **Dual message:** `0100` autoriza e reserva o valor no emissor; a cobrança acontece na compensação (Base II). `0200` (single message) é típico de débito em rede própria. Fonte: ISO 8583; documentação pública de processadoras **[confirmar]** | `0100` e `0200` tratados igual: o emissor debita o saldo na hora | O switch manda `0200` para toda venda | Simplificado | SIM-01 |
+| 1.2 | Campos da venda | Código de processamento (DE 3), data/hora (DE 7, 12, 13), validade (DE 14), modo de entrada (DE 22), condição (DE 25), trilha 2 (DE 35), terminal e estabelecimento (DE 41, 42, 43), moeda (DE 49), PIN (DE 52), chip (DE 55), dados privados Visa (DE 62, 63). Fonte: ISO 8583:1987 **[confirmar os obrigatórios Visa]** | O parser conhece 26 campos (1-4, 7, 11-14, 22, 24, 25, 32, 35, 37-39, 41, 42, 49, 52, 55, 62-64, 70) e não exige nenhum além do PAN | O switch manda só DE 2, 4, 11, 41, 49, 52; o gRPC do merchant (`AuthorizeRequest`) não tem validade, modo de entrada, chip nem estabelecimento | Simplificado | SIM-03 |
+| 1.3 | Campo desconhecido ou formato inválido | A rede responde com código de formato (`30`) | O parser lança exceção e **a mensagem fica sem resposta** (o switch só vê o timeout) | — | Falta | SIM-03 |
+| 1.4 | Aprovação | DE 38 (código de autorização) e DE 37 (RRN) | DE 38 e 37 determinísticos para a mesma requisição | Grava NSU, código de autorização e RRN (FIN-12) | Fiel | — |
+| 1.5 | Regras do emissor | Saldo/limite (`51`, `61`), cartão inválido (`14`), bloqueado (`04`, `41`, `43`, `62`), vencido (`54`), PIN (`55`, `75`), suspeita (`59`) | `14`, `04`, `51`, `61`, `55` e qualquer código forçado por cartão; atraso por cartão | Repassa o código ao lojista | Fiel para os códigos que existem; validade (`54`) e tentativas de PIN (`75`) faltam | SIM-03 |
+| 1.6 | Chip (EMV) | DE 55 com o criptograma ARQC; o emissor valida e devolve o ARPC; criptograma inválido recusa | DE 55 é lido, mas ignorado | O merchant aceita criptograma vazio de conteúdo (`0000000000000000`, SEC-10); o switch não envia DE 55 | Falta | SIM-04 |
+| 1.7 | PIN | PIN block cifrado com a chave de zona (ZPK) adquirente–Visa, trocada por mensagem de rede; o emissor verifica o PIN | Decripta com uma ZPK **por cartão** (ou chave de teste); não verifica o PIN, só se o bloco decripta | O switch traduz o PIN no HSM | Simplificado | SIM-06 |
+| 1.8 | MAC | Integridade da mensagem com chave de MAC da zona | Valida MAC de varejo (`RETAIL_MAK_01`) se DE 64/128 vier; erro: `A0` | O switch não envia MAC | Simplificado | SIM-06 |
+| 1.9 | Identificador da venda | Transaction ID (DE 62.2) gerado na autorização liga autorização, compensação e disputa **[confirmar]** | Não gera | Concilia por RRN + código de autorização | Falta | SIM-05 |
+| 1.10 | Duplicidade | Retransmissão da mesma mensagem recebe a mesma resposta | Mesmo STAN + PAN em 5 min: reenvia a resposta anterior | O merchant tem idempotência própria | Fiel | — |
+
+## 2. Estorno e avisos
+
+| # | Comportamento | VisaNet real | Simulador hoje | OrionPay hoje | Estado | Item |
+|---|---|---|---|---|---|---|
+| 2.1 | Estorno (reversal) | `0400` → `0410`, com os dados da venda original (DE 90) para o emissor desfazer a reserva | `0400` devolve saldo ao cartão pelo PAN e valor, sem conferir a venda original | O estorno do merchant não chega ao switch (FIN-17) | Simplificado | SIM-02 |
+| 2.2 | Estorno por queda (aviso) | `0420` → `0430`, reenviado até confirmação (store-and-forward) | `0420` recebe `06` (não suportado); DE 90 nem existe no parser | O switch manda `0420` só com o STAN, sem PAN nem valor | Falta | SIM-02 |
+| 2.3 | Avisos (`0120`/`0220`) | Notificação de algo já decidido (ex.: stand-in); não reautoriza | `0220` é processado como uma venda nova | — | Simplificado | SIM-07 |
+
+## 3. Rede e disponibilidade
+
+| # | Comportamento | VisaNet real | Simulador hoje | OrionPay hoje | Estado | Item |
+|---|---|---|---|---|---|---|
+| 3.1 | Gerência de rede | `0800`/`0810`: sign-on, sign-off, eco e troca de chaves | Responde `00` para os códigos `001` e `301`, `30` para os demais; não troca chaves | — | Simplificado | SIM-06 |
+| 3.2 | Emissor fora (stand-in) | A Visa decide pelas regras de stand-in (STIP) do emissor e avisa o emissor depois | Circuit breaker por emissor: `91` | Repassa `91` | Falta | SIM-07 |
+| 3.3 | Instabilidade | Timeout, resposta tardia (depois do timeout do adquirente), resposta duplicada, queda de link | Latência global e descarte total ou nenhum (`error_probability` é inteiro: 0 ou 100%) | O switch faz store-and-forward do `0420` | Simplificado | SIM-12 |
+| 3.4 | Ciclo do dia | Limites diários reiniciam; janela de corte; dias úteis | `daily_spent` nunca volta a zero | Corte da compensação às 22h | Simplificado | SIM-08 |
+
+## 4. Compensação e liquidação (Base II)
+
+Layout próprio, documentado em [`tools/base2/LAYOUT.md`](../tools/base2/LAYOUT.md).
+
+| # | Comportamento | VisaNet real | Simulador hoje | OrionPay hoje | Estado | Item |
+|---|---|---|---|---|---|---|
+| 4.1 | Apresentação | Arquivo diário com TC 05 (venda), TC 06 (crédito/estorno após captura), TC 07 (saque), identificados pelo ARN **[confirmar layout]** | Lê só TC 05 (layout próprio); confere o trailer | O interchange gera TC 05 das vendas aprovadas com RRN (FIN-14) | Simplificado | SIM-09 |
+| 4.2 | Captura | A compensação é o que cobra o portador (casa com a reserva da autorização) | Não mexe no saldo do cartão (o débito já aconteceu na autorização) | — | Simplificado | SIM-01 |
+| 4.3 | Liquidação | Relatório de liquidação com o líquido do dia por adquirente (bruto − intercâmbio − tarifas) e o detalhe por venda **[confirmar relatórios]** | Uma liquidação por venda, D+1, intercâmbio por produto (0,5% / 1,2% / 1,5%) | Concilia por venda (FIN-15) e libera a parcela (FIN-13) | Simplificado | SIM-09 |
+| 4.4 | Intercâmbio | Tabela por produto do cartão, MCC, modo de entrada, região, parcelamento | Taxa fixa por produto | Registra o intercâmbio na liquidação; não lança no razão | Simplificado | SIM-09 |
+| 4.5 | Disputa | Chargeback, reapresentação, pré-arbitragem e arbitragem, com motivos e prazos | Não existe | Tabelas vazias (FIN-18) | Falta | SIM-10 |
+| 4.6 | Parcelado lojista | Campos nacionais do parcelamento na autorização; repasse da bandeira por parcela | Venda inteira de uma vez | Agenda por parcela; liberação por venda (simplificação da ADR 0004 do merchant-service) | Simplificado | SIM-11 |
+
+## O que um teste de hoje prova
+
+- **Prova:** as regras de aprovação e recusa do emissor, o caminho de ponta a ponta com RRN e código de autorização, a duplicidade, a compensação e a liquidação no layout próprio, a conciliação e a liberação do dinheiro só para venda conciliada (`tools/e2e/ciclo_bandeira.py` do merchant-service).
+- **Não prova:** que a OrionPay fala o protocolo da Visa (campos, MTIs, dual message), segurança do chip e do PIN, estorno, stand-in, disputa, parcelado real e os números da liquidação como um banco os veria.
+
+## Fontes
+
+- ISO 8583:1987 (estrutura da mensagem, MTIs, numeração dos campos).
+- EMV Book 2 e Book 3 (criptograma ARQC/ARPC, dados do chip no DE 55).
+- Documentação pública de processadoras e do mercado sobre VisaNet (dual/single message, STIP, Base II, TC 05/06/07, Transaction ID). Tudo marcado **[confirmar]** precisa ser conferido com a especificação oficial quando houver acesso (homologação com a bandeira ou com a processadora parceira).

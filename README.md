@@ -12,6 +12,8 @@ O switch não acessa o `visanet-db`; só o simulador. Também leem esse banco o 
 
 O modelo de dados e como configurar cartões e cenários de teste estão em [`README_visanet.md`](README_visanet.md).
 
+**Fidelidade:** a OrionPay é testada só contra este simulador, então o que ele reproduz da VisaNet define o que os testes provam. A [matriz de fidelidade](docs/FIDELIDADE_VISANET.md) lista, comportamento por comportamento, o que é fiel, o que é simplificado e o que falta (itens `SIM-*` no backlog do merchant-service).
+
 ## Como uma mensagem é processada
 
 Cada conexão TCP é uma sessão (`src/network/session.cpp`). Cada mensagem vem com um cabeçalho de 2 bytes (tamanho, big endian) e é processada num pool de 4 threads de trabalho. As threads de I/O são uma por núcleo.
