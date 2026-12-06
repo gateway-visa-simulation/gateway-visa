@@ -1,218 +1,125 @@
-# Desafio: Simulador do Switch VISA (Simulation) para Homologação de Adquirência
+# gateway-visa: simulador da rede VisaNet
 
-## 🎯 Objetivo do Projeto
+Simulador em C++17 da rede Visa para homologar a adquirência OrionPay. Recebe mensagens ISO 8583 por TCP, roteia pelo BIN do cartão para um emissor simulado e responde aprovando ou negando conforme os dados do banco `visanet-db`.
 
-Construir um "mini payment switch" em C++17, inspirado na arquitetura da VisaNet, capaz de simular o roteamento e processamento de transações ISO 8583. Este simulador visa facilitar a homologação de adquirentes, permitindo que testem suas integrações de forma eficiente e controlada.
-
-## 🚀 Funcionalidades Atuais
-
-O projeto implementa os seguintes componentes e funcionalidades:
-
-### 1. ISO 8583 Engine (Core Crítico)
--   **Parsing e Montagem:** Motor completo para mensagens ISO 8583.
--   **MTI Suportados:** 0100 (Autorização), 0110 (Resposta de Autorização), 0200 (Transação Financeira), 0210 (Resposta de Transação Financeira).
--   **Bitmap:** Suporte a bitmap primário (64 bits) e secundário (128 bits).
--   **Campos Variáveis:** Suporte a formatos `FIXED`, `LLVAR` e `LLLVAR`.
--   **Encoding:** Suporte a `ASCII` e `BCD` (Binary Coded Decimal).
--   **Campos Mínimos:** DE2 (PAN), DE3 (Processing Code), DE4 (Amount), DE7 (Transmission Date & Time), DE11 (STAN), DE39 (Response Code), DE41 (Terminal ID), DE42 (Merchant ID), DE49 (Currency Code).
-
-### 2. TCP Gateway (Entrada/Saída)
--   **Servidor Assíncrono:** Implementado com Asio (standalone), suportando múltiplas conexões simultâneas.
--   **Protocolo:** Utiliza um cabeçalho de 2 bytes (Big Endian) para indicar o tamanho do payload binário ISO 8583.
--   **Reuso de Endereço:** Configurado com `SO_REUSEADDR` para permitir reinícios rápidos do servidor.
-
-### 3. Switch Core (Roteamento em Memória)
--   **Roteamento por BIN:** Identifica o BIN (primeiros 6 dígitos do PAN) e roteia a transação para um emissor simulado.
--   **Tabela de Roteamento:** Atualmente configurada em memória (`main.cpp`) para BINs específicos (ex: `123456`, `654321`, `435087`).
-
-### 4. Issuer Simulator (Banco Emissor Mock)
--   **Serviço Simulado:** Mantém contas com saldo e status de cartão em memória.
--   **Processamento:** Simula autorizações (0100 -> 0110).
--   **Regras:**
-    -   Saldo suficiente -> `00` (Aprovado)
-    -   Saldo insuficiente -> `51`
-    -   Cartão inválido -> `14`
-
-### 5. Segurança (Nível Simulado)
--   **Mask PAN:** Mascara o PAN em logs (ex: `123456******3456`).
--   **HSM Simulado:** Stub para criptografia/decriptografia de dados sensíveis (usando XOR simples) e tokenização de PAN.
-
-### 6. Observabilidade
--   **Logs Estruturados:** Utiliza `spdlog` para logs informativos, de debug e de erro.
-
-## 🧱 Estrutura do Projeto
+Na plataforma OrionPay ele fica no fim da cadeia de uma venda:
 
 ```
-/gateway-visa
-├── src/
-│   ├── common/
-│   │   ├── logger.h
-│   │   └── logger.cpp
-│   ├── iso8583/
-│   │   ├── bitmap.h
-│   │   ├── bitmap.cpp
-│   │   ├── field_def.h
-│   │   ├── field_def.cpp
-│   │   ├── iso_message.h
-│   │   ├── iso_message.cpp
-│   │   ├── iso_parser.h
-│   │   ├── iso_parser.cpp
-│   │   ├── iso_builder.h
-│   │   └── iso_builder.cpp
-│   ├── issuer/
-│   │   ├── issuer_service.h
-│   │   └── issuer_service.cpp
-│   ├── network/
-│   │   ├── session.h
-│   │   ├── session.cpp
-│   │   ├── tcp_server.h
-│   │   └── tcp_server.cpp
-│   ├── switch/
-│   │   ├── router.h
-│   │   └── router.cpp
-│   └── main.cpp
-├── CMakeLists.txt
-└── client_test.py
+orionpay-merchant-service ──gRPC──► orionpay-switch-adq ──ISO 8583/TCP 8889──► gateway-visa ──► Postgres visanet-db
 ```
 
-## ⚙️ Requisitos Técnicos
+O switch não acessa o `visanet-db`; só o simulador. Também leem esse banco o `visanet-admin-backend` (administração dos cartões e da configuração) e o `orionpay-flow-monitor` (dashboard, só leitura).
 
--   **Linguagem:** C++17+
--   **Compilador:** GCC/Clang (Linux/WSL) ou MSVC (Windows)
--   **Sistema de Build:** CMake 3.17+
--   **Bibliotecas (gerenciadas via FetchContent):**
-    -   Asio (rede assíncrona)
-    -   spdlog (logging)
+O modelo de dados e como configurar cartões e cenários de teste estão em [`README_visanet.md`](README_visanet.md).
 
-## 🚀 Como Compilar e Executar
+## Como uma mensagem é processada
 
-### Pré-requisitos
--   Um compilador C++17 (g++, clang++ ou MSVC).
--   CMake 3.17+.
--   Python 3 (para o script de teste).
+Cada conexão TCP é uma sessão (`src/network/session.cpp`). Cada mensagem vem com um cabeçalho de 2 bytes (tamanho, big endian) e é processada num pool de 4 threads de trabalho. As threads de I/O são uma por núcleo.
 
-### Compilação
-1.  **Crie um diretório de build:**
-    ```bash
-    mkdir build && cd build
-    ```
-2.  **Configure o CMake:**
-    ```bash
-    cmake ..
-    ```
-    *Se estiver no Windows com CLion, o CLion gerencia isso automaticamente. Certifique-se de ter o `ninja` instalado no WSL (`sudo apt install ninja-build`).*
-3.  **Compile o projeto:**
-    ```bash
-    cmake --build . -j $(nproc) # ou -j 14 no Windows
-    ```
+1. **MTI.** Aceita `0100`, `0200`, `0220` e `0400` (estorno). `0800` é gerência de rede: responde `0810` com `00` para os códigos `001` e `301`, e `30` para os demais. Qualquer outro MTI recebe `06`.
+2. **MAC.** Se a mensagem tem DE 64 ou DE 128 (e não é `0400`), valida o MAC de varejo com a chave `RETAIL_MAK_01`. Falhou: `A0`.
+3. **PIN.** Se a mensagem tem DE 52, decripta o PIN block ISO-0 com a ZPK do cartão (`pin_block_key`). Sem ZPK no cartão, usa a chave de teste `0123456789ABCDEFFEDCBA9876543210`. Falhou: `55`.
+4. **Duplicidade.** Se a mesma combinação STAN + PAN chegou nos últimos 5 minutos (consulta em `visanet_network_log`), reenvia a resposta anterior sem reprocessar.
+5. **Caos global** (`visanet_config`). Aplica a latência `global_latency_ms`. Com `simulate_network_instability` ligado, a mensagem pode ser descartada sem resposta, simulando timeout (grava `91` / `FAILED_CHAOS` no log).
+6. **Roteamento** (`src/switch/router.cpp`). Os 6 primeiros dígitos do PAN são buscados em `visanet_bin_table`; sem rota: `12`. Um circuit breaker por emissor devolve `91` quando o emissor acumula falhas.
+7. **Emissor.** O `handler_type` do emissor em `visanet_issuers` escolhe quem decide:
+   - `INTERNAL`: emissor local, síncrono (`src/issuer/issuer_service.cpp`). É o usado nos testes da OrionPay.
+   - `KAFKA`: nome legado. O Kafka foi removido; esse caminho debita o saldo e responde de forma assíncrona por uma fila lock-free interna (`src/lockfree/`).
+   - Qualquer outro valor (inclusive `IssuerLocal`) não tem handler registrado e toda venda recebe `91`.
+8. **Resposta.** Monta `0110`/`0210`/`0410` com o DE 39. Aprovações (`00`) levam DE 38 (código de autorização) e DE 37 (RRN), determinísticos para a mesma requisição. Toda mensagem é gravada em `visanet_network_log`.
 
-### Execução
-1.  **Inicie o Gateway:**
-    ```bash
-    ./gateway_visa
-    ```
-    O servidor estará escutando na porta `8889`.
-2.  **Execute o Cliente de Teste:**
-    ```bash
-    python3 client_test.py
-    ```
-    Este script enviará transações de exemplo para o gateway.
+### Regras do emissor `INTERNAL`
 
-## 🔒 Segurança (Simulada)
+Na ordem em que são avaliadas:
 
--   **Mask PAN:** O sistema mascara automaticamente o PAN em todos os logs para evitar exposição de dados sensíveis.
--   **HSM Simulado:** Um módulo stub de HSM está presente para simular operações como criptografia/decriptografia de dados e tokenização, embora não esteja totalmente integrado ao fluxo atual.
+| Situação | Código |
+|---|---|
+| Cartão não cadastrado em `visanet_simulated_cards` | `14` |
+| Cartão com `is_active = false` | `04` |
+| Cartão com `force_response_code` preenchido | o código forçado |
+| `simulation_delay` > 0 | espera esse tempo (ms) e segue |
+| Valor estoura `daily_limit` (`daily_spent + valor`) | `61` |
+| Saldo (`balance`) menor que o valor | `51` |
+| Caso contrário | `00`, debitando `balance` e somando em `daily_spent` |
 
-## 📈 Próximos Passos de Desenvolvimento
+O estorno (`0400`) devolve o valor ao `balance` e o subtrai de `daily_spent`.
 
-Para evoluir este simulador para um sistema mais robusto e fiel a uma rede de pagamentos real, as seguintes funcionalidades são sugeridas:
+### Cache
 
-1.  **Integração com Banco de Dados (PostgreSQL):**
-    -   Substituir o roteamento e a validação de cartão em memória por consultas dinâmicas a um banco de dados PostgreSQL.
-    -   Implementar um `DatabaseManager` Singleton com pool de conexões e cache em memória para alta performance.
-    -   Consultar tabelas `visanet_config`, `visanet_bin_table`, `visanet_simulated_cards` para lógica de negócio.
-    -   Logar transações em `visanet_network_log`.
+Configuração, BINs e emissores ficam em memória e são recarregados do banco a cada `cache.refresh_interval_sec` do `config.json` (30 s por padrão). Cartões são lidos sob demanda e guardados em cache; o cache de um cartão é invalidado quando o saldo muda e o cache inteiro é limpo a cada recarga. Ou seja, **uma alteração feita direto no banco vale em até 30 s**, sem reiniciar.
 
-2.  **Integração (Lock-Free):**
-    -   Publicações/consumo via processamento local lock-free; Kafka foi removido desta versão.
+## Configuração
 
-    Configuração e uso (Lock‑Free):
-    -  Variáveis/flags: use o campo "development.enable_network_bypass" no config.json para habilitar cenários de bypass em desenvolvimento.
-    -  Dependências: nenhuma externa necessária — o fluxo utiliza IssuerService e DatabaseManager (em memória/DB).
-    -  Como operar: garanta que a tabela de emissores/roteamento (visa.visanet_issuers / visanet_bin_table) aponte para um handler do tipo "INTERNAL" ou "IssuerLocal"; as requisições serão processadas localmente sem broker.
-    -  Integração futura: para conectar uma fila lock‑free concreta (ring buffer, SPSC queue), forneça os headers/assinaturas e a integração será adicionada ao fluxo.
+`config.json` na raiz:
 
-    Observação: logs e HSM continuam disponíveis para criptografia e auditoria local.
+```json
+{
+  "database": { "connection_string": "host=172.17.64.1 port=5432 dbname=visanet-db user=postgres password=..." },
+  "cache": { "refresh_interval_sec": 30 },
+  "server": { "port": 8889 },
+  "development": { "enable_network_bypass": false }
+}
+```
 
-    Exemplo mínimo (C++):
+- O arquivo é procurado nesta ordem: variável `GATEWAY_VISA_CONFIG`, `config.json` na pasta atual, `../config.json` (rodando da pasta de build, como o CLion faz). O caminho usado aparece no log da subida.
+- No WSL, `172.17.64.1` é o Windows, onde roda o Postgres.
+- O endereço do SoftHSM (`127.0.0.1:8000`) é fixo em `src/security/hsm.h`. O aviso de conexão com o SoftHSM na subida só importa para MAC e PIN.
 
-    -  Interface sugerida (headers):
+## Compilar e rodar (WSL)
 
-       // lockfree_queue.h
-       class ILockFreeQueue {
-       public:
-           virtual ~ILockFreeQueue() = default;
-           // Enfileira uma mensagem (key é STAN, payload é JSON criptografado/serializado)
-           virtual bool enqueue(const std::string &key, const std::string &payload) = 0;
-           // Tenta desenfileirar. Retorna true se obteve uma mensagem.
-           virtual bool try_dequeue(std::string &key, std::string &payload) = 0;
-       };
+Dependências do sistema: compilador C++17, CMake 3.17+, OpenSSL, Boost e a biblioteca do PostgreSQL (`libpq`). spdlog, Asio, nlohmann/json e libpqxx vêm pelo `FetchContent` do CMake.
 
-    -  Como integrar no código (exemplo em main.cpp):
+```bash
+sudo apt install build-essential cmake ninja-build libssl-dev libboost-dev libpq-dev
+cmake -S . -B cmake-build-wsl -G Ninja
+cmake --build cmake-build-wsl -j"$(nproc)"
+./cmake-build-wsl/gateway_visa          # escuta na 8889
+```
 
-       // declarar um ponteiro global/compartilhado (implementação concreta fica em outro módulo)
-       extern std::shared_ptr<ILockFreeQueue> global_lockfree_queue;
+O `CMakeCache.txt` guarda o caminho absoluto do projeto: se a pasta mudar de lugar, apague `cmake-build-wsl/` e configure de novo.
 
-       // No handler que antes publicava no Kafka, substituir por:
-       std::string final_payload = /* json criptografado */;
-       std::string key = /* STAN */;
-       if (global_lockfree_queue && global_lockfree_queue->enqueue(key, final_payload)) {
-           return "00"; // Aceitar/confirmar ao acquirer
-       } else {
-           return "91"; // Falha temporária
-       }
+**Banco:** o `visanet-db` precisa existir com o schema `visa`. Veja [`README_visanet.md`](README_visanet.md).
 
-    -  Consumidor (thread) exemplo:
+**Testes:** `ctest --test-dir cmake-build-wsl` (hoje só o `test_config_path`, da resolução do `config.json`).
 
-       std::thread consumer_thread([](){
-           while (running) {
-               std::string key, payload;
-               if (global_lockfree_queue->try_dequeue(key, payload)) {
-                   // Decrypt/parse payload, mapear para IsoMessage e processar
-                   auto original_json = nlohmann::json::parse(payload);
-                   IsoMessage responseIso = JsonToIsoMapper::mapJsonToIso(original_json);
-                   // Chamar lógica que aplica a resposta (por ex. atualizar estado, enviar ao acquirer)
-               } else {
-                   std::this_thread::sleep_for(std::chrono::milliseconds(1));
-               }
-           }
-       });
+**Clientes de exemplo:** `client_test.py` e `adquirer_client_example.py` montam mensagens ISO 8583 e enviam para a 8889. Para o teste ponta a ponta da OrionPay, a venda sai do merchant-service e passa pelo switch (veja o `AGENTS.md` do `orionpay-merchant-service`).
 
-    -  Requisitos não funcionais:
-       - Low-latency (microseconds-ms), sem locks trocados entre produtores/consumidores.
-       - Backpressure: enfileiramento pode falhar quando cheio; definir política de retry/throwaway.
-       - Thread-safety: implementação deve ser segura para múltiplos produtores.
+## Observabilidade
 
-    -  Testes sugeridos:
-       - Throughput: 100k+ messages/s realistic benchmark (ajustar conforme HW).
-       - Resiliência: falha na enfileiração e recuperação sem perda de mensagens críticas.
+- Logs com spdlog. O PAN aparece mascarado (`435087******2776`) nas mensagens de negócio. O payload bruto de entrada é logado em hexadecimal (`[RAW IN]`).
+- A cada 10 s o log mostra uma linha `METRICS` em JSON com o total de transações, a latência média e a contagem por código de resposta, acumulados desde a subida (`src/metrics/`).
+- `visanet_network_log` tem uma linha por mensagem: STAN, MTI, PAN mascarado, valor, terminal (DE 41, 8 caracteres), estabelecimento (DE 42), emissor, código e status (`APPROVED`, `DENIED`, `INVALID_PIN`, `MAC_ERROR`, `FAILED_CHAOS`, `NETWORK_MSG`, `UNSUPPORTED_MTI`...).
 
-    Se quiser um exemplo concreto (ex.: Folly ProducerConsumerQueue ou Boost::lockfree::queue), indicar a lib preferida e adiciono o módulo de integração.
+## Estrutura
 
-3.  **Controle de Concorrência e Performance:**
-    -   Implementar um `ThreadPool` para separar threads de I/O e threads de processamento de lógica de negócio.
-    -   Mecanismos de idempotência para evitar reprocessamento de transações duplicadas.
+```
+src/
+├── main.cpp          subida: config, banco, HSM, handlers dos emissores, threads
+├── network/          servidor TCP (Asio), sessão por conexão, registro de sessões assíncronas
+├── iso8583/          parser e builder ISO 8583 (bitmap 64/128, FIXED/LLVAR/LLLVAR, ASCII/BCD)
+├── switch/           roteamento por BIN, circuit breaker por emissor, controle de duplicidade
+├── issuer/           emissor local (regras de aprovação e estorno)
+├── database/         DatabaseManager: conexão com o visanet-db, cache, log de rede
+├── security/         MAC de varejo, PIN block ISO-0, cliente do SoftHSM, tokenização
+├── lockfree/         fila lock-free (Boost) do caminho assíncrono
+├── mapper/           conversão ISO 8583 ⇄ JSON
+├── metrics/          total de transações, latência média e códigos de resposta
+├── config/, common/  leitura do config.json, logger, thread pool
+└── persistence/      repositório de transações
+db/01_init_schema.sql  schema e carga inicial do visanet-db
+test/                  testes (ctest)
+```
 
-4.  **Resiliência:**
-    -   **Circuit Breaker:** Monitorar falhas por emissor e abrir o circuito para evitar sobrecarga.
-    -   **Timeout e Retry:** Implementar timeouts para comunicação com emissores e retries controlados.
+## Limitações conhecidas
 
-5.  **Observabilidade Avançada:**
-    -   Métricas de TPS, latência média e contagem de códigos de resposta.
-    -   Exportação de logs estruturados (JSON).
+- **`error_probability` só funciona como liga/desliga.** O código compara com um número entre 0 e 1, mas a coluna é inteira: `0` nunca falha e `1` ou mais descarta toda mensagem quando `simulate_network_instability` está ligado.
+- **`routes.json` e `docker-compose.yml` não são usados.** O roteamento vem do banco; o compose sobe um Postgres com outro nome de banco e um Zookeeper que sobrou da época do Kafka.
+- **`enable_network_bypass`** é lido do `config.json`, mas nenhum fluxo depende dele hoje.
+- O `config.json` versionado tem a senha do Postgres local (ambiente de desenvolvimento).
 
-6.  **Funcionalidades ISO 8583 Expandidas:**
-    -   Suporte a mais MTIs (ex: 0400/0410 para Reversal).
-    -   Validação rigorosa de campos e tamanhos.
+## Próximos passos
 
----
+- Ler o endereço do SoftHSM do `config.json` em vez de deixá-lo fixo no código.
+- Tratar `error_probability` como percentual (0 a 100) ou mudar a coluna para decimal.
+- Remover os restos do Kafka (`KAFKA` como nome de handler, Zookeeper no compose, `routes.json`).
+- Mais testes automatizados: hoje só a resolução do `config.json` tem teste.
