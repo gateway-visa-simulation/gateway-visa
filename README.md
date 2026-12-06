@@ -84,6 +84,18 @@ O `CMakeCache.txt` guarda o caminho absoluto do projeto: se a pasta mudar de lug
 
 **Clientes de exemplo:** `client_test.py` e `adquirer_client_example.py` montam mensagens ISO 8583 e enviam para a 8889. Para o teste ponta a ponta da OrionPay, a venda sai do merchant-service e passa pelo switch (veja o `AGENTS.md` do `orionpay-merchant-service`).
 
+## Compensação e liquidação (Base II)
+
+A autorização acima é a parte online (Base I). A parte em arquivo é simulada por [`tools/base2/liquidacao.py`](tools/base2/liquidacao.py): lê o arquivo de compensação que o `orionpay-interchange-visa` gera (uma venda por linha) e grava o arquivo de liquidação (TC 50) na pasta de entrada do interchange, com o intercâmbio por produto e a data de liquidação.
+
+```bash
+python3 tools/base2/liquidacao.py <interchange>/outbox/visa_clearing_AAAAMMDD_HHMMSS.txt <interchange>/data/inbox
+python3 tools/base2/liquidacao.py ... --omitir 1 --alterar-valor 1 --desconhecidas 1   # divergências
+python3 -m unittest discover -s tools/base2 -v                                        # testes
+```
+
+O layout dos dois arquivos é um contrato com o interchange: [`tools/base2/LAYOUT.md`](tools/base2/LAYOUT.md).
+
 ## Observabilidade
 
 - Logs com spdlog. O PAN aparece mascarado (`435087******2776`) nas mensagens de negócio. O payload bruto de entrada é logado em hexadecimal (`[RAW IN]`).
