@@ -20,7 +20,7 @@ Uma linha; o simulador usa a de maior `id`.
 
 | Coluna | Efeito |
 |---|---|
-| `id` | texto, sem valor padrão (informe no `INSERT`, ex. `'default'`) |
+| `id` | texto, sem valor padrão; o seed usa `'GLOBAL'` |
 | `global_latency_ms` | espera aplicada a toda mensagem transacional |
 | `simulate_network_instability` | liga o descarte de mensagens (timeout simulado) |
 | `error_probability` | inteiro; com a instabilidade ligada, `0` nunca descarta e `1` ou mais descarta tudo (veja Limitações no README) |
@@ -104,14 +104,10 @@ VALUES ('435087******0001', '4350870000000001', '435087', 'ORION_ISS', 1000000, 
 
 ## Carga inicial
 
-[`db/01_init_schema.sql`](db/01_init_schema.sql) cria o schema e carrega configuração, códigos de resposta, emissores, BINs e um cartão de teste (BIN `435087`, emissor `ORION_ISS`).
+[`db/01_init_schema.sql`](db/01_init_schema.sql) cria o schema e carrega a configuração (`id = 'GLOBAL'`), os códigos de resposta, três emissores (`ORION_ISS`, `SIMULATOR_ISS`, `ISS-001`, todos `INTERNAL`), 12 BINs e um cartão de teste (BIN `435087`).
 
-O script ainda não acompanha o banco local, que foi alterado à mão. Num banco já existente, três cargas falham:
+O script é idempotente: roda num banco novo ou no `visanet-db` existente sem duplicar nada, e a estrutura que ele cria é igual à do banco local.
 
-- `visanet_config`: no banco o `id` é texto sem valor padrão; o script espera um número gerado.
-- `visanet_response_codes`: o script grava `description_en`, coluna que não existe no banco.
-- `visanet_bin_table`: o BIN `411111` aponta para o emissor `ISS-001`, que o script não cria, e isso derruba o comando inteiro (os 11 BINs).
-
-Além disso, o script cadastra o `ORION_ISS` com `handler_type = 'IssuerLocal'`, que não tem handler: o cartão de teste receberia `91`. No banco local ele está como `INTERNAL`.
-
-Enquanto o script não for corrigido, use um backup do banco ou faça a carga à mão, com o `handler_type` `INTERNAL`.
+```bash
+PGPASSWORD=... psql -h localhost -U postgres -d visanet-db -v ON_ERROR_STOP=1 -f db/01_init_schema.sql
+```

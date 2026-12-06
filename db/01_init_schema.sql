@@ -1,12 +1,16 @@
 -- ==========================================
--- ESTRUTURA DO BANCO DE DADOS (DDL)
+-- Banco visanet-db: estrutura e carga inicial do simulador
 -- ==========================================
+-- Idempotente: roda num banco novo ou num já existente sem duplicar nada.
+-- A estrutura segue o banco local (alterado à mão antes deste script ser corrigido):
+--   * visanet_config.id é texto, sem valor padrão (linha única 'GLOBAL');
+--   * visanet_response_codes não tem description_en.
+-- handler_type dos emissores: só INTERNAL (emissor local) e KAFKA (caminho assíncrono legado) têm handler.
+-- Qualquer outro valor faz toda venda receber 91 (ver README.md).
 
--- Criação do Schema
 CREATE SCHEMA IF NOT EXISTS visa;
 
--- 1. Tabela de Emissores (Issuers)
--- Armazena os bancos ou entidades que emitem os cartões.
+-- 1. Emissores
 CREATE TABLE IF NOT EXISTS visa.visanet_issuers (
     issuer_id VARCHAR(50) PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
@@ -15,8 +19,7 @@ CREATE TABLE IF NOT EXISTS visa.visanet_issuers (
     is_online BOOLEAN DEFAULT true
 );
 
--- 2. Tabela de Adquirentes (Acquirers)
--- Armazena as empresas que processam os pagamentos (ex: a própria OrionPay).
+-- 2. Adquirentes
 CREATE TABLE IF NOT EXISTS visa.visanet_acquirers (
     acquirer_id VARCHAR(10) PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
@@ -25,8 +28,7 @@ CREATE TABLE IF NOT EXISTS visa.visanet_acquirers (
     created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now()
 );
 
--- 3. Tabela de Roteamento de BINs
--- Define para qual emissor um determinado BIN deve ser roteado.
+-- 3. Roteamento por BIN
 CREATE TABLE IF NOT EXISTS visa.visanet_bin_table (
     bin_prefix VARCHAR(19) PRIMARY KEY,
     issuer_id VARCHAR(50) REFERENCES visa.visanet_issuers(issuer_id),
@@ -36,14 +38,13 @@ CREATE TABLE IF NOT EXISTS visa.visanet_bin_table (
     description VARCHAR(255)
 );
 
--- 4. Tabela de Cartões Simulados
--- Contém os cartões virtuais ou físicos gerados para teste.
+-- 4. Cartões simulados
 CREATE TABLE IF NOT EXISTS visa.visanet_simulated_cards (
     card_number_masked VARCHAR(19) PRIMARY KEY,
     pan VARCHAR(19) NOT NULL UNIQUE,
-    bin_prefix VARCHAR(19) REFERENCES visa.visanet_bin_table(bin_prefix),
+    bin_prefix VARCHAR(19),
     issuer_id VARCHAR(50) REFERENCES visa.visanet_issuers(issuer_id),
-    balance DECIMAL(15, 2) DEFAULT 0.00,
+    balance DECIMAL(15, 2) DEFAULT 1000.00,
     daily_limit DECIMAL(15, 2) DEFAULT 5000.00,
     daily_spent DECIMAL(15, 2) DEFAULT 0.00,
     cvv_hash VARCHAR(64),
@@ -53,12 +54,10 @@ CREATE TABLE IF NOT EXISTS visa.visanet_simulated_cards (
     simulation_delay INTEGER DEFAULT 0,
     pin_block_key VARCHAR(48) -- ZPK em hex (TDES 2-key = 32, 3-key = 48). NULL = chave de teste.
 );
-
--- Migração para bancos já existentes (CREATE TABLE IF NOT EXISTS não adiciona colunas novas)
+-- Bancos criados antes da coluna (CREATE TABLE IF NOT EXISTS não adiciona colunas novas)
 ALTER TABLE visa.visanet_simulated_cards ADD COLUMN IF NOT EXISTS pin_block_key VARCHAR(48);
 
--- 5. Tabela de Logs da Rede
--- O coração do monitoramento. Cada transação processada pelo motor C++ deve gerar um registro aqui.
+-- 5. Log de rede: uma linha por mensagem recebida
 CREATE TABLE IF NOT EXISTS visa.visanet_network_log (
     id SERIAL PRIMARY KEY,
     stan VARCHAR(12),
@@ -77,70 +76,69 @@ CREATE TABLE IF NOT EXISTS visa.visanet_network_log (
     processed_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now()
 );
 
--- 6. Tabela de Códigos de Resposta
--- Tabela de referência para popular seletores na UI e dar contexto aos erros.
+-- 6. Códigos de resposta (referência para telas e relatórios; o simulador não consulta)
 CREATE TABLE IF NOT EXISTS visa.visanet_response_codes (
     code VARCHAR(3) PRIMARY KEY,
-    description_en VARCHAR(100),
     description_pt VARCHAR(255) NOT NULL,
-    is_error BOOLEAN NOT NULL DEFAULT TRUE
+    is_error BOOLEAN NOT NULL
 );
 
--- 7. Tabela de Configuração Global do Caos
--- Um registro único para controlar o comportamento geral do simulador.
+-- 7. Caos global: uma linha só, id 'GLOBAL'
 CREATE TABLE IF NOT EXISTS visa.visanet_config (
-    id SERIAL PRIMARY KEY,
+    id VARCHAR(50) PRIMARY KEY,
     global_latency_ms INTEGER DEFAULT 0,
     simulate_network_instability BOOLEAN DEFAULT false,
-    error_probability INTEGER DEFAULT 0,
-    cache_refresh_interval_sec INTEGER DEFAULT 30,
     default_response_code VARCHAR(3) DEFAULT '00',
-    updated_at TIMESTAMP DEFAULT NOW()
+    error_probability INTEGER DEFAULT 0,
+    cache_refresh_interval_sec INTEGER DEFAULT 30
 );
 
 -- ==========================================
--- CARGA INICIAL DE DADOS (DML)
+-- Carga inicial
 -- ==========================================
 
--- Carga: Configuração Global
-INSERT INTO visa.visanet_config (global_latency_ms, simulate_network_instability, error_probability, cache_refresh_interval_sec)
-VALUES (0, false, 0, 30);
+INSERT INTO visa.visanet_config (id, global_latency_ms, simulate_network_instability, default_response_code, error_probability, cache_refresh_interval_sec)
+VALUES ('GLOBAL', 0, false, '00', 0, 30)
+ON CONFLICT (id) DO NOTHING;
 
--- Carga: Códigos de Resposta
-INSERT INTO visa.visanet_response_codes (code, description_en, description_pt, is_error) VALUES
-('00', 'Approved or completed successfully', 'Transação aprovada com sucesso', false),
-('01', 'Refer to card issuer', 'Consulte o emissor', true),
-('03', 'Invalid merchant', 'Lojista inválido', true),
-('04', 'Pick-up card', 'Retive o cartão (Restrito)', true),
-('05', 'Do not honor', 'Transação não autorizada', true),
-('12', 'Invalid transaction', 'Transação inválida', true),
-('13', 'Invalid amount', 'Valor inválido', true),
-('14', 'Invalid card number (PAN)', 'Cartão inválido', true),
-('30', 'Format error', 'Erro de formato', true),
-('41', 'Lost card', 'Cartão perdido, contate o emissor', true),
-('43', 'Stolen card', 'Cartão roubado, contate o emissor', true),
-('51', 'Insufficient funds', 'Saldo insuficiente', true),
-('54', 'Expired card', 'Cartão vencido', true),
-('55', 'Incorrect personal identification number', 'Senha incorreta', true),
-('57', 'Transaction not permitted to cardholder', 'Transação não permitida para o cartão', true),
-('58', 'Transaction not permitted to terminal', 'Transação não permitida para o terminal', true),
-('61', 'Exceeds withdrawal amount limit', 'Excede o limite de valor', true),
-('62', 'Restricted card', 'Cartão com restrição', true),
-('75', 'Allowable number of PIN tries exceeded', 'Limite de tentativas de senha excedido', true),
-('82', 'CVV error', 'Cartão inválido ou erro de CVV', true),
-('91', 'Issuer or switch is inoperative', 'Emissor temporariamente indisponível', true),
-('96', 'System malfunction', 'Falha no sistema, tente novamente', true)
+INSERT INTO visa.visanet_response_codes (code, description_pt, is_error) VALUES
+('00', 'Transação aprovada com sucesso', false),
+('01', 'Consulte o emissor', true),
+('03', 'Lojista inválido', true),
+('04', 'Retive o cartão (Restrito)', true),
+('05', 'Transação não autorizada', true),
+('06', 'Mensagem não suportada', true),
+('12', 'Transação inválida', true),
+('13', 'Valor inválido', true),
+('14', 'Cartão inválido', true),
+('30', 'Erro de formato', true),
+('41', 'Cartão perdido, contate o emissor', true),
+('43', 'Cartão roubado, contate o emissor', true),
+('51', 'Saldo insuficiente', true),
+('54', 'Cartão vencido', true),
+('55', 'Senha incorreta', true),
+('57', 'Transação não permitida para o cartão', true),
+('58', 'Transação não permitida para o terminal', true),
+('59', 'Suspeita de fraude', true),
+('61', 'Excede o limite de valor', true),
+('62', 'Cartão com restrição', true),
+('75', 'Limite de tentativas de senha excedido', true),
+('82', 'Cartão inválido ou erro de CVV', true),
+('91', 'Emissor temporariamente indisponível', true),
+('96', 'Falha no sistema, tente novamente', true),
+('A0', 'Falha na validação do MAC', true)
 ON CONFLICT (code) DO UPDATE SET description_pt = EXCLUDED.description_pt, is_error = EXCLUDED.is_error;
 
--- Carga: Emissores
+-- Emissores: todos com o emissor local (INTERNAL). IssuerLocal não tem handler e responderia 91.
 INSERT INTO visa.visanet_issuers (issuer_id, name, handler_type, endpoint_config, is_online) VALUES
-('ORION_ISS', 'Orion Issuing Local', 'IssuerLocal', '{}', true),
-('SIMULATOR_ISS', 'Visa Test Issuer', 'INTERNAL', '{}', true)
-ON CONFLICT (issuer_id) DO NOTHING;
+('ORION_ISS', 'Orion Issuing Local', 'INTERNAL', '{}', true),
+('SIMULATOR_ISS', 'Visa Test Issuer', 'INTERNAL', '{}', true),
+('ISS-001', 'OrionBank Issuer', 'INTERNAL', '{}', true)
+ON CONFLICT (issuer_id) DO UPDATE SET handler_type = EXCLUDED.handler_type, is_online = true;
 
--- Carga: Tabela de BINs
 INSERT INTO visa.visanet_bin_table (bin_prefix, issuer_id, card_brand, product_type, country_code, description) VALUES
-('435087', 'ORION_ISS', 'VISA', 'Standard', 'BRA', 'VISA DEFAULT'),
+('435087', 'ORION_ISS', 'VISA', 'CREDIT', 'BRA', 'VISA OrionPay (cartões de teste)'),
+('410749', 'ISS-001', 'VISA', 'CREDIT', 'BRA', 'VISA OrionBank'),
 ('411111', 'ISS-001', 'VISA', 'Classic', 'BRA', 'VISA Classic'),
 ('402602', 'SIMULATOR_ISS', 'VISA', 'Electron', 'BRA', 'VISA Electron'),
 ('422222', 'SIMULATOR_ISS', 'VISA', 'Platinum', 'BRA', 'VISA Platinum'),
@@ -151,9 +149,10 @@ INSERT INTO visa.visanet_bin_table (bin_prefix, issuer_id, card_brand, product_t
 ('491622', 'SIMULATOR_ISS', 'VISA', 'Business', 'BRA', 'VISA Business'),
 ('448500', 'SIMULATOR_ISS', 'VISA', 'Gold', 'BRA', 'VISA Gold'),
 ('471611', 'SIMULATOR_ISS', 'VISA', 'Signature', 'BRA', 'VISA Signature')
-ON CONFLICT (bin_prefix) DO UPDATE SET product_type = EXCLUDED.product_type, description = EXCLUDED.description;
+ON CONFLICT (bin_prefix) DO UPDATE SET issuer_id = EXCLUDED.issuer_id, product_type = EXCLUDED.product_type,
+                                       description = EXCLUDED.description;
 
--- Carga: Cartão Simulado Inicial (Baseado nos testes anteriores)
-INSERT INTO visa.visanet_simulated_cards (card_number_masked, pan, bin_prefix, issuer_id, balance, is_active)
-VALUES ('435087******2776', '4350870193822776', '435087', 'ORION_ISS', 1000.00, true)
+-- Cartão de teste inicial. Para cenários e cargas, crie cartões por perfil (README_visanet.md).
+INSERT INTO visa.visanet_simulated_cards (card_number_masked, pan, bin_prefix, issuer_id, balance, daily_limit, daily_spent, is_active)
+VALUES ('435087******2776', '4350870193822776', '435087', 'ORION_ISS', 1000.00, 5000.00, 0, true)
 ON CONFLICT (pan) DO UPDATE SET issuer_id = EXCLUDED.issuer_id, is_active = true, balance = EXCLUDED.balance;
