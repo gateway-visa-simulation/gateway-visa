@@ -111,3 +111,7 @@ enable_testing()
 add_executable(test_config_path test/test_config_path.cpp)
 target_include_directories(test_config_path PRIVATE src)
 add_test(NAME config_path COMMAND test_config_path)
+
+add_executable(test_iso_response test/test_iso_response.cpp src/iso8583/iso_builder.cpp src/iso8583/iso_message.cpp)
+target_include_directories(test_iso_response PRIVATE src)
+add_test(NAME iso_response COMMAND test_iso_response)

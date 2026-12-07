@@ -61,9 +61,20 @@ IsoMessage IsoBuilder::build_response(const IsoMessage& request, const string& r
         response.mti = request.mti; // Mantém o MTI para mensagens não esperadas
     }
 
-    // Copia todos os campos da requisição para a resposta, exceto o MTI e o MAC
+    // Ecoa os campos de correlação do pedido (PAN, valor, STAN, data/hora, terminal...), mas nunca dados sensíveis ou
+    // que pertencem só ao pedido. Uma rede real não devolve PIN block, trilhas, validade, chip do pedido nem o MAC
+    // dele. Devolver o PIN block (DE 52) quebrava o parse da resposta no switch: a venda era aprovada e debitada aqui,
+    // o switch esperava o timeout e o lojista recebia 91 (caso do SoftPOS com senha, 06/12/2026).
+    static const int kNotEchoed[] = {14, 35, 45, 52, 55, 64, 128};
     for (const auto& pair : request.fields) {
-        if (pair.first != 64 && pair.first != 128) {
+        bool echo = true;
+        for (int field : kNotEchoed) {
+            if (pair.first == field) {
+                echo = false;
+                break;
+            }
+        }
+        if (echo) {
             response.set_field(pair.first, pair.second);
         }
     }
