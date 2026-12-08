@@ -5,15 +5,24 @@ arquivo de liquidação (TC 90, TC 50 por venda, TC 46 VSS-110 com o líquido do
 orionpay-interchange-visa. O layout dos dois arquivos está em LAYOUT.md e é um contrato com o interchange; as posições
 foram conferidas com um sistema de compensação Visa certificado no Brasil (o que não foi está marcado lá).
 
+A liquidação segue o calendário da Visa doméstica: cada venda é liquidada na data da compensação + 27 dias corridos
+(crédito) ou no mesmo dia (débito), no próximo dia útil (calendario.py). Sai um arquivo por data de liquidação: o que
+já venceu vai direto para a pasta de entrada; o que vence depois fica em <pasta de entrada>/../visa_agendada e é
+entregue pelo comando "entregar" no dia. O intercâmbio segue a tabela da Visa por produto do cartão, segmento do MCC e
+parcelas (intercambio.py); o produto do cartão vem da tabela de BINs do simulador (visa.visanet_bin_table).
+
 Uso:
     python liquidacao.py <arquivo_compensacao> <pasta_entrada_interchange> [opções]
+    python liquidacao.py entregar <pasta_entrada_interchange> [--data AAAA-MM-DD]
 
 Opções de divergência (para testar a conciliação; aplicadas na ordem das vendas do arquivo):
     --omitir N           as N primeiras vendas não são liquidadas
     --alterar-valor N    as N vendas seguintes são liquidadas com R$ 1,00 a mais
     --duplicar N         as N vendas seguintes são liquidadas duas vezes
     --desconhecidas N    N liquidações extras com ARN que a OrionPay não conhece (sequência começa com 9)
-    --dias-liquidacao D  data de liquidação = data do arquivo + D dias (padrão 1)
+    --dias-liquidacao D  ignora o prazo da Visa: tudo num arquivo só, liquidado na data do arquivo + D dias
+                         (para testes ponta a ponta que não podem esperar 27 dias)
+    --sem-banco          não lê a tabela de BINs (todo cartão vira Classic)
 """
 from __future__ import annotations
 
@@ -25,6 +34,10 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # calendario e intercambio ao lado, mesmo com python -I
+import calendario  # noqa: E402
+import intercambio as tabela_intercambio  # noqa: E402
+
 TAMANHO_LINHA = 168
 BIN_VISA = "400000"
 MOEDA_BRL = "986"
@@ -33,12 +46,9 @@ PRAZO_CREDITO = "027"        # TCR 2 BRA, settlement type: Visa doméstica liqui
 PRAZO_DEBITO = "000"         # e o débito no dia
 SERVICO_LIQUIDACAO = "001"   # TC 46, settlement service identifier [confirmar]
 
-# Intercâmbio simulado por produto (LAYOUT.md, "Simplificações")
-TAXA_INTERCAMBIO = {
-    "DEBIT": Decimal("0.0050"),
-    "CREDIT_A_VISTA": Decimal("0.0120"),
-    "CREDIT_PARCELADO": Decimal("0.0150"),
-}
+DIAS_CREDITO, DIAS_DEBITO = int(PRAZO_CREDITO), int(PRAZO_DEBITO)
+PRODUTO_PADRAO = "F"         # cartão sem BIN na tabela: Classic
+DSN_PADRAO = "host=localhost port=5432 dbname=visanet-db user=postgres password=admin"  # banco local do simulador
 
 __all__ = ["replace"]  # reexportado para os testes
 
@@ -115,9 +125,29 @@ def centavos(reais: Decimal) -> int:
     return int((reais * 100).to_integral_value(rounding=ROUND_HALF_UP))
 
 
-def intercambio(valor_centavos: int, produto: str) -> int:
-    taxa = TAXA_INTERCAMBIO.get(produto, TAXA_INTERCAMBIO["CREDIT_A_VISTA"])
-    return int((Decimal(valor_centavos) * taxa).to_integral_value(rounding=ROUND_HALF_UP))
+def intercambio(v: "Venda", bruto: int, produtos_bin: dict[str, str] | None = None) -> int:
+    """Intercâmbio da venda pela tabela da Visa (intercambio.py)."""
+    produto_visa = (produtos_bin or {}).get(v.conta[:6], PRODUTO_PADRAO)
+    plataforma = "D" if v.produto == "DEBIT" else "C"
+    return tabela_intercambio.calcular(bruto, plataforma, produto_visa, v.mcc, v.parcelas, v.modo_entrada).centavos
+
+
+def data_liquidacao(v: "Venda", data_compensacao: date) -> date:
+    """Prazo da Visa doméstica (TCR 2 BRA): crédito em 27 dias corridos, débito no dia; no próximo dia útil."""
+    return calendario.prazo(data_compensacao, DIAS_DEBITO if v.produto == "DEBIT" else DIAS_CREDITO)
+
+
+def carregar_produtos_bin(dsn: str) -> dict[str, str]:
+    """BIN -> código de produto Visa, da tabela de BINs do simulador (como a tabela de BINs da Visa)."""
+    try:
+        import psycopg2
+        with psycopg2.connect(dsn, connect_timeout=3) as conn, conn.cursor() as cur:
+            cur.execute("SELECT bin_prefix, visa_product_id FROM visa.visanet_bin_table WHERE visa_product_id IS NOT NULL")
+            return {b.strip(): p.strip() for b, p in cur.fetchall()}
+    except Exception as e:  # sem banco: segue com o padrão, avisando
+        print(f"aviso: tabela de BINs indisponível ({e.__class__.__name__}); todo cartão vira Classic", file=sys.stderr)
+        return {}
+
 
 
 # ---------------------------------------------------------------- ARN
@@ -319,9 +349,9 @@ def ler_compensacao(texto: str) -> Compensacao:
 
 # ---------------------------------------------------------------- liquidação (Visa -> OrionPay)
 
-def _linha_tc50(v: Venda, bruto: int, data_liquidacao: date) -> str:
+def _linha_tc50(v: Venda, bruto: int, intercambio_centavos: int, data_liquidacao: date) -> str:
     return _linha("50" + "0" + "0" + _txt(v.conta, 16) + _txt(v.arn, 23)
-                  + _num(bruto, 12) + MOEDA_BRL + _num(intercambio(bruto, v.produto), 12)
+                  + _num(bruto, 12) + MOEDA_BRL + _num(intercambio_centavos, 12)
                   + _txt(v.codigo_autorizacao, 6) + v.data_compra.strftime("%m%d")
                   + _data(data_liquidacao) + "1" + "00")
 
@@ -338,55 +368,126 @@ def _linhas_vss110(bin_adquirente: str, data_liquidacao: date, quantidade: int, 
     return [tcr0, tcr1]
 
 
-def gerar_liquidacao(c: Compensacao, data_arquivo: date, div: Divergencias, dias_liquidacao: int = 1) -> str:
-    data_liquidacao = data_arquivo + timedelta(days=dias_liquidacao)
-    detalhes: list[tuple[str, Venda, int]] = []
+@dataclass(frozen=True)
+class Liquidacao:
+    """Um arquivo de liquidação: as vendas que a Visa liquida numa data."""
+    data_liquidacao: date
+    data_arquivo: date
+    texto: str
 
-    restantes = c.vendas[div.omitir:]
-    for i, v in enumerate(restantes):
+
+def _liquidacoes_da_compensacao(c: Compensacao, data_arquivo: date, div: Divergencias,
+                                produtos_bin: dict[str, str] | None) -> list[tuple[Venda, int, int]]:
+    """(venda, bruto, intercâmbio) de cada liquidação, com as divergências pedidas."""
+    itens: list[tuple[Venda, int, int]] = []
+    for i, v in enumerate(c.vendas[div.omitir:]):
         bruto = v.centavos + (100 if i < div.alterar_valor else 0)
-        linha = _linha_tc50(v, bruto, data_liquidacao)
-        detalhes.append((linha, v, bruto))
+        item = (v, bruto, intercambio(v, bruto, produtos_bin))
+        itens.append(item)
         if div.alterar_valor <= i < div.alterar_valor + div.duplicar:
-            detalhes.append((linha, v, bruto))
-
+            itens.append(item)
     for n in range(1, div.desconhecidas + 1):
         modelo = c.vendas[0] if c.vendas else Venda("4350870000000000", "", 1000, "000000", data_arquivo,
                                                     "CREDIT_A_VISTA", 1)
         desconhecida = replace(modelo, arn=gerar_arn(c.bin_adquirente, data_arquivo, 90_000_000_000 + n))
-        detalhes.append((_linha_tc50(desconhecida, modelo.centavos, data_liquidacao), desconhecida, modelo.centavos))
+        itens.append((desconhecida, modelo.centavos, intercambio(desconhecida, modelo.centavos, produtos_bin)))
+    return itens
 
-    bruto_total = sum(b for _, _, b in detalhes)
-    intercambio_total = sum(intercambio(b, v.produto) for _, v, b in detalhes)
+
+def _arquivo(bin_adquirente: str, data_arquivo: date, data_liq: date, itens: list[tuple[Venda, int, int]]) -> str:
+    bruto_total = sum(b for _, b, _ in itens)
+    intercambio_total = sum(x for _, _, x in itens)
     linhas = [_linha("90" + BIN_VISA + yyddd(data_arquivo))]
-    linhas += [l for l, _, _ in detalhes]
-    linhas += _linhas_vss110(c.bin_adquirente, data_liquidacao, len(detalhes), bruto_total, intercambio_total)
+    linhas += [_linha_tc50(v, b, x, data_liq) for v, b, x in itens]
+    linhas += _linhas_vss110(bin_adquirente, data_liq, len(itens), bruto_total, intercambio_total)
     # TCRs: TC 50 + os 2 do TC 46; o trailer de arquivo soma cabeçalho, lote e ele mesmo
-    linhas.append(trailer_arquivo(BIN_VISA, data_arquivo, bruto_total, len(detalhes), len(detalhes) + 1))
+    linhas.append(trailer_arquivo(BIN_VISA, data_arquivo, bruto_total, len(itens), len(itens) + 1))
     return "\n".join(linhas) + "\n"
 
 
-def processar(arquivo_compensacao: Path, pasta_entrada: Path, div: Divergencias,
-              data_arquivo: date | None = None, dias_liquidacao: int = 1) -> Path:
-    """Lê a compensação e grava a liquidação na pasta de entrada do interchange.
+def gerar_liquidacao(c: Compensacao, data_arquivo: date, div: Divergencias, dias_liquidacao: int = 1,
+                     produtos_bin: dict[str, str] | None = None) -> str:
+    """Tudo num arquivo só, liquidado na data do arquivo + dias_liquidacao (ignora o prazo da Visa)."""
+    itens = _liquidacoes_da_compensacao(c, data_arquivo, div, produtos_bin)
+    return _arquivo(c.bin_adquirente, data_arquivo, data_arquivo + timedelta(days=dias_liquidacao), itens)
 
-    Grava primeiro com extensão .tmp e renomeia: o interchange observa *.txt e não pode ler um arquivo pela metade.
+
+def gerar_liquidacoes(c: Compensacao, data_arquivo: date, div: Divergencias,
+                      produtos_bin: dict[str, str] | None = None) -> list[Liquidacao]:
+    """Um arquivo por data de liquidação, no prazo da Visa (crédito D+27, débito D+0, no próximo dia útil).
+
+    A data base é a do processamento da compensação. Liquidação que já venceu sai com a data do arquivo de hoje.
     """
-    data_arquivo = data_arquivo or date.today()
-    compensacao = ler_compensacao(Path(arquivo_compensacao).read_text(encoding="ascii"))
-    texto = gerar_liquidacao(compensacao, data_arquivo, div, dias_liquidacao)
+    por_data: dict[date, list[tuple[Venda, int, int]]] = {}
+    for item in _liquidacoes_da_compensacao(c, data_arquivo, div, produtos_bin):
+        por_data.setdefault(data_liquidacao(item[0], c.data_processamento), []).append(item)
+    resultado = []
+    for data_liq in sorted(por_data):
+        arquivo = max(data_liq, data_arquivo)
+        resultado.append(Liquidacao(data_liq, arquivo, _arquivo(c.bin_adquirente, arquivo, data_liq, por_data[data_liq])))
+    return resultado
 
-    pasta_entrada = Path(pasta_entrada)
-    pasta_entrada.mkdir(parents=True, exist_ok=True)
-    nome = f"visa_settlement_{_data(data_arquivo)}_{datetime.now().strftime('%H%M%S%f')}"
-    temporario = pasta_entrada / f"{nome}.tmp"
+
+def pasta_agendada(pasta_entrada: Path) -> Path:
+    """Onde ficam os arquivos que a Visa ainda vai mandar (ao lado da pasta de entrada do interchange)."""
+    return Path(pasta_entrada).parent / "visa_agendada"
+
+
+def _gravar(pasta: Path, data: date, texto: str) -> Path:
+    """Grava com extensão .tmp e renomeia: o interchange observa *.txt e não pode ler um arquivo pela metade."""
+    pasta.mkdir(parents=True, exist_ok=True)
+    nome = f"visa_settlement_{_data(data)}_{datetime.now().strftime('%H%M%S%f')}"
+    temporario = pasta / f"{nome}.tmp"
     temporario.write_text(texto, encoding="ascii", newline="\n")
-    destino = pasta_entrada / f"{nome}.txt"
+    destino = pasta / f"{nome}.txt"
     os.replace(temporario, destino)
     return destino
 
 
+def processar(arquivo_compensacao: Path, pasta_entrada: Path, div: Divergencias,
+              data_arquivo: date | None = None, dias_liquidacao: int | None = None,
+              produtos_bin: dict[str, str] | None = None) -> list[Path]:
+    """Lê a compensação e grava as liquidações: as vencidas na pasta de entrada, as futuras na pasta agendada."""
+    data_arquivo = data_arquivo or date.today()
+    compensacao = ler_compensacao(Path(arquivo_compensacao).read_text(encoding="ascii"))
+    if dias_liquidacao is not None:
+        texto = gerar_liquidacao(compensacao, data_arquivo, div, dias_liquidacao, produtos_bin)
+        return [_gravar(Path(pasta_entrada), data_arquivo, texto)]
+    destinos = []
+    for liq in gerar_liquidacoes(compensacao, data_arquivo, div, produtos_bin):
+        pasta = Path(pasta_entrada) if liq.data_arquivo <= data_arquivo else pasta_agendada(pasta_entrada)
+        destinos.append(_gravar(pasta, liq.data_arquivo, liq.texto))
+    return destinos
+
+
+def entregar(pasta_entrada: Path, hoje: date | None = None) -> list[Path]:
+    """Move para a pasta de entrada os arquivos agendados cuja data chegou (a Visa manda no dia da liquidação)."""
+    hoje = hoje or date.today()
+    agendada = pasta_agendada(pasta_entrada)
+    entregues = []
+    for arquivo in sorted(agendada.glob("visa_settlement_*.txt")) if agendada.exists() else []:
+        data = datetime.strptime(arquivo.name.split("_")[2], "%Y%m%d").date()
+        if data <= hoje:
+            Path(pasta_entrada).mkdir(parents=True, exist_ok=True)
+            destino = Path(pasta_entrada) / arquivo.name
+            os.replace(arquivo, destino)
+            entregues.append(destino)
+    return entregues
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "entregar":
+        p = argparse.ArgumentParser(description="Simulador Visa: entrega as liquidações agendadas que venceram")
+        p.add_argument("pasta_entrada", type=Path)
+        p.add_argument("--data", type=date.fromisoformat, default=None, help="hoje (AAAA-MM-DD), para testes")
+        a = p.parse_args(argv[1:])
+        entregues = entregar(a.pasta_entrada, a.data)
+        for d in entregues:
+            print(f"liquidação entregue: {d}")
+        print(f"{len(entregues)} arquivo(s) entregue(s)")
+        return 0
+
     p = argparse.ArgumentParser(description="Simulador Visa: compensação (TC 05) -> liquidação (TC 50 + VSS-110)")
     p.add_argument("arquivo_compensacao", type=Path)
     p.add_argument("pasta_entrada", type=Path, help="pasta observada pelo interchange (data/inbox)")
@@ -394,13 +495,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--alterar-valor", type=int, default=0)
     p.add_argument("--duplicar", type=int, default=0)
     p.add_argument("--desconhecidas", type=int, default=0)
-    p.add_argument("--dias-liquidacao", type=int, default=1)
+    p.add_argument("--dias-liquidacao", type=int, default=None)
+    p.add_argument("--sem-banco", action="store_true")
+    p.add_argument("--dsn", default=os.environ.get("VISANET_DSN", DSN_PADRAO))
     a = p.parse_args(argv)
 
     div = Divergencias(a.omitir, a.alterar_valor, a.duplicar, a.desconhecidas)
-    destino = processar(a.arquivo_compensacao, a.pasta_entrada, div, dias_liquidacao=a.dias_liquidacao)
-    detalhes = sum(1 for l in destino.read_text().splitlines() if l.startswith("50"))
-    print(f"liquidação gravada: {destino} ({detalhes} registros TC 50 + resumo VSS-110)")
+    produtos_bin = {} if a.sem_banco else carregar_produtos_bin(a.dsn)
+    for destino in processar(a.arquivo_compensacao, a.pasta_entrada, div, dias_liquidacao=a.dias_liquidacao,
+                             produtos_bin=produtos_bin):
+        detalhes = sum(1 for l in destino.read_text().splitlines() if l.startswith("50"))
+        situacao = "gravada" if destino.parent == Path(a.pasta_entrada) else "agendada"
+        print(f"liquidação {situacao}: {destino} ({detalhes} registros TC 50 + resumo VSS-110)")
     return 0
 
 

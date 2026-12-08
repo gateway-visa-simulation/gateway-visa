@@ -297,13 +297,41 @@ Um por data de liquidação: o líquido que a Visa paga à adquirente. Dois regi
 Mesmo layout do TC 92 da compensação, com o BIN da Visa: 31-42 quantidade de TC 50, 102-116 soma dos brutos dos TC 50,
 49-60 quantidade de registros (cabeçalho + TC 50 + 2 do TC 46 + trailer).
 
+## Prazo de liquidação
+
+A Visa doméstica liquida cada venda na **data da compensação + N dias corridos**, no próximo dia útil (sem sábado,
+domingo e feriado nacional bancário: `calendario.py`). N é o settlement type do TCR 2 BRA: **27 no crédito** (à vista
+ou parcelado) e **0 no débito**. Mesma regra do sistema de referência.
+
+O simulador grava **um arquivo de liquidação por data**: o que já venceu vai para a pasta de entrada do interchange; o
+que vence depois fica em `<pasta de entrada>/../visa_agendada` e só é entregue no dia, por
+`python liquidacao.py entregar <pasta de entrada>`. Cada arquivo tem o seu VSS-110 (o líquido daquela data).
+`--dias-liquidacao N` ignora o prazo e liquida tudo em D+N num arquivo só (teste ponta a ponta).
+
+## Intercâmbio
+
+Tabela e regra do sistema de referência (`intercambio.py`), com os tetos da Resolução BCB 246/2022 no débito e no
+pré-pago. A Visa decide pela plataforma do cartão (funding source do TCR 5) e pelo **código de produto do BIN**, que o
+simulador guarda em `visa.visanet_bin_table.visa_product_id` (`db/03_produto_visa_bin.sql`; BIN sem código = Classic).
+O **segmento** sai do MCC do TCR 0 (`mcc_programa_visa.csv`, 1.015 MCCs; fora da tabela = "demais").
+
+| Regra | Cartão | Taxa |
+|---|---|---|
+| RULE_1 | crédito pessoa física | base do produto (Classic 1,17%, Gold 1,34%, Platinum 1,73%, Signature 1,79%, Infinite 1,83%) + segmento (supermercado −0,27, posto/farmácia/loja de departamento −0,08, hotel/joalheria/locadora/turismo +0,26, mercado emergente 1 −0,65, emergente 3 0, demais +0,13) + parcelas (2 a 6x: Classic +0,35, Gold +0,25, demais +0,15; 7 a 12x: Classic +1,00, Gold +0,75, demais +0,40) |
+| RULE_2 | crédito empresarial (Business, Corporate, Purchasing...) | base do produto (1,78% a 1,97%) + segmento + parcelas (2 a 6x +0,15; 7 a 12x +0,40) |
+| RULE_3/4 | débito | 0,50%; segmento "demais" com cartão presente 0,60%; mercado emergente 3 com teto de R$ 0,35 |
+| RULE_5 | pré-pago | 0,70% |
+| RULE_D | produto desconhecido | 1,17% |
+
+Exemplo: Classic, supermercado, crédito à vista: 1,17 − 0,27 = **0,90%**; em 3x: **1,25%**. Arredondamento ao centavo
+(meio centavo para cima). Fora do modelo: e-commerce autenticado (VbV, +0,15), recorrente, BNDES, CTA, internacional.
+
 ## Simplificações
 
 - A Visa liquida a venda inteira de uma vez (ADR 0004 do merchant-service); o parcelado lojista com apresentação e
   repasse por parcela é o SIM-11.
-- O prazo do TCR 2 BRA (`027`/`000`) vai no arquivo, mas a Visa simulada liquida no dia seguinte (`--dias-liquidacao`).
-- Intercâmbio simulado por produto: débito 0,50%, crédito à vista 1,20%, parcelado 1,50%, arredondado ao centavo (a
-  tabela real depende de produto, MCC, modo de entrada e parcelas: SIM-09).
+- As tabelas de intercâmbio e o calendário são os do sistema de referência e da regulação vigente em 2026; a Visa muda
+  as taxas periodicamente (confirmar na certificação, SIM-15).
 - Sem TC 06 (crédito ao portador, estorno depois da compensação) nem TC 07: SIM-09. O ARN do cancelamento começa com `7`.
 - Sem TCR 7 (dados do chip): o sistema de referência manda nas vendas com chip; a OrionPay ainda não guarda o
   criptograma e os dados EMV para a compensação.

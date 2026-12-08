@@ -148,8 +148,9 @@ class Liquidacao(unittest.TestCase):
 
         detalhes = [l for l in linhas if l.startswith("50")]
         self.assertEqual(len(detalhes), 3)
-        # intercâmbio: débito 0,50%, crédito 1,20%, parcelado 1,50% de R$ 100,00
-        self.assertEqual([d[58:70] for d in detalhes], ["000000000050", "000000000120", "000000000150"])
+        # intercâmbio de R$ 100,00 num supermercado (MCC 5411), cartão Classic: débito 0,50%, crédito à vista
+        # 1,17 - 0,27 = 0,90%, parcelado em 6x 0,90 + 0,35 = 1,25%
+        self.assertEqual([d[58:70] for d in detalhes], ["000000000050", "000000000090", "000000000125"])
         d = detalhes[0]
         self.assertEqual(d[0:4], "5000")
         self.assertEqual(d[4:20], "4350870000002776")
@@ -171,8 +172,8 @@ class Liquidacao(unittest.TestCase):
         self.assertEqual(vss1[0:4], "4601")
         self.assertEqual(vss1[4:13], "000000003")
         self.assertEqual(vss1[13:28], "000000000030000")   # bruto
-        self.assertEqual(vss1[28:43], "000000000000320")   # intercâmbio
-        self.assertEqual(vss1[43:58], "000000000029680")   # líquido
+        self.assertEqual(vss1[28:43], "000000000000265")   # intercâmbio
+        self.assertEqual(vss1[43:58], "000000000029735")   # líquido
         self.assertEqual(vss1[58], "C")
 
         trailer = linhas[-1]
@@ -181,9 +182,10 @@ class Liquidacao(unittest.TestCase):
         self.assertEqual(trailer[48:60], "000000000007")   # cabeçalho + 3 TC 50 + 2 TC 46 + trailer
         self.assertEqual(trailer[101:116], "000000000030000")
 
-    def test_intercambio_arredonda_meio_centavo_para_cima(self):
-        self.assertEqual(lq.intercambio(125, "DEBIT"), 1)        # 0,625 centavo
-        self.assertEqual(lq.intercambio(15050, "CREDIT_A_VISTA"), 181)  # 180,6
+    def test_intercambio_usa_o_produto_do_bin(self):
+        v = venda(1, 10000)                                               # crédito à vista, supermercado
+        self.assertEqual(lq.intercambio(v, 10000), 90)                    # sem tabela de BINs: Classic, 0,90%
+        self.assertEqual(lq.intercambio(v, 10000, {"435087": "I"}), 156)  # Infinite: 1,83 - 0,27 = 1,56%
 
     def test_divergencias_injetadas(self):
         vendas = [venda(n, 1000) for n in range(1, 6)]
@@ -206,7 +208,7 @@ class Liquidacao(unittest.TestCase):
             origem.write_text(lq.gerar_compensacao(compensacao([venda(1, 1000)])), encoding="ascii")
             entrada = Path(tmp, "inbox")
 
-            destino = lq.processar(origem, entrada, lq.Divergencias(), DATA)
+            [destino] = lq.processar(origem, entrada, lq.Divergencias(), DATA, dias_liquidacao=1)
 
             self.assertEqual(destino.parent, entrada)
             self.assertTrue(destino.name.startswith("visa_settlement_20261207"))
@@ -216,6 +218,80 @@ class Liquidacao(unittest.TestCase):
 
     def test_valor_em_reais_vira_centavos_sem_erro_de_ponto_flutuante(self):
         self.assertEqual(lq.centavos(Decimal("0.29")), 29)
+
+
+class PrazoDaVisa(unittest.TestCase):
+    """Crédito em 27 dias corridos, débito no dia, sempre no próximo dia útil (calendario.py)."""
+
+    def test_credito_27_dias_e_debito_no_dia(self):
+        # compensação de 07/12/2026 (segunda): débito liquida no mesmo dia; crédito em 03/01/2027 (domingo), vai a 04/01
+        self.assertEqual(lq.data_liquidacao(venda(1, 1000, "DEBIT"), DATA), date(2026, 12, 7))
+        self.assertEqual(lq.data_liquidacao(venda(2, 1000), DATA), date(2027, 1, 4))
+
+    def test_feriados_e_fim_de_semana(self):
+        import calendario
+        self.assertEqual(calendario.prazo(date(2026, 12, 25), 0), date(2026, 12, 28))   # Natal sexta, vai a segunda
+        self.assertEqual(calendario.prazo(date(2027, 2, 6), 2), date(2027, 2, 10))      # Carnaval 2027 (8 e 9/2)
+        self.assertEqual(calendario.prazo(date(2026, 11, 20), 0), date(2026, 11, 23))   # Consciência Negra
+        self.assertTrue(calendario.dia_util(date(2026, 12, 8)))
+
+    def test_um_arquivo_por_data_de_liquidacao(self):
+        vendas = [venda(1, 1000, "DEBIT"), venda(2, 2000), venda(3, 3000, "CREDIT_PARCELADO", 3)]
+        liqs = lq.gerar_liquidacoes(compensacao(vendas), date(2026, 12, 8), lq.Divergencias())
+        self.assertEqual([l.data_liquidacao for l in liqs], [date(2026, 12, 7), date(2027, 1, 4)])
+        debito, credito = liqs
+        self.assertEqual(debito.data_arquivo, date(2026, 12, 8))   # já venceu: sai hoje
+        self.assertEqual(sum(1 for l in debito.texto.splitlines() if l.startswith("50")), 1)
+        self.assertEqual(credito.data_arquivo, date(2027, 1, 4))   # a Visa manda no dia
+        tc50 = [l for l in credito.texto.splitlines() if l.startswith("50")]
+        self.assertEqual([l[80:88] for l in tc50], ["20270104", "20270104"])
+        self.assertEqual(credito.texto.splitlines()[0][2:13], lq.BIN_VISA + "27004")
+
+    def test_agenda_o_credito_e_entrega_no_dia(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            origem = Path(tmp, "visa_clearing_20261207_220000.txt")
+            origem.write_text(lq.gerar_compensacao(compensacao([venda(1, 1000, "DEBIT"), venda(2, 2000)])),
+                              encoding="ascii")
+            entrada = Path(tmp, "data", "inbox")
+
+            destinos = lq.processar(origem, entrada, lq.Divergencias(), date(2026, 12, 8))
+
+            self.assertEqual([d.parent for d in destinos], [entrada, lq.pasta_agendada(entrada)])
+            self.assertEqual(lq.entregar(entrada, date(2027, 1, 3)), [])          # ainda não venceu
+            entregues = lq.entregar(entrada, date(2027, 1, 4))
+            self.assertEqual([d.parent for d in entregues], [entrada])
+            self.assertEqual(list(lq.pasta_agendada(entrada).glob("*.txt")), [])
+
+
+class TabelaDeIntercambio(unittest.TestCase):
+
+    def test_credito_pf_base_segmento_e_parcelas(self):
+        import intercambio as ic
+        self.assertEqual(ic.calcular(10000, "C", "F", "5999", 1, "07").taxa, Decimal("1.30"))   # 1,17 + 0,13
+        self.assertEqual(ic.calcular(10000, "C", "P", "5411", 3, "07").taxa, Decimal("1.32"))   # 1,34 - 0,27 + 0,25
+        self.assertEqual(ic.calcular(10000, "C", "N", "7011", 10, "07").taxa, Decimal("2.39"))  # 1,73 + 0,26 + 0,40
+        self.assertEqual(ic.calcular(10000, "C", "I", "5411", 1, "07").regra, "RULE_1")
+
+    def test_credito_empresarial_e_produto_desconhecido(self):
+        import intercambio as ic
+        r = ic.calcular(10000, "C", "G", "5999", 8, "07")
+        self.assertEqual((r.taxa, r.regra), (Decimal("2.31"), "RULE_2"))                         # 1,78 + 0,13 + 0,40
+        self.assertEqual(ic.calcular(10000, "C", "Z", "5999", 1, "07").regra, "RULE_D")
+
+    def test_debito_bcb_com_teto_e_pre_pago(self):
+        import intercambio as ic
+        self.assertEqual(ic.calcular(10000, "D", "F", "5411", 1, "07").centavos, 50)    # 0,5%
+        self.assertEqual(ic.calcular(10000, "D", "F", "5999", 1, "07").centavos, 60)    # demais, cartão presente
+        self.assertEqual(ic.calcular(10000, "D", "F", "5999", 1, "01").centavos, 50)    # digitada
+        csv = Path(ic.__file__).with_name("mcc_programa_visa.csv").read_text(encoding="utf-8").splitlines()
+        mcc_emergente_3 = next(l.split(";")[0] for l in csv if l.endswith(";5"))
+        self.assertEqual(ic.calcular(100000, "D", "F", mcc_emergente_3, 1, "07").centavos, 35)  # teto R$ 0,35
+        self.assertEqual(ic.calcular(10000, "P", "F", "5411", 1, "07").centavos, 70)    # pré-pago 0,7%
+
+    def test_mcc_fora_da_tabela_e_demais(self):
+        import intercambio as ic
+        self.assertEqual(ic.programa_do_mcc("0000"), "9")
+        self.assertEqual(ic.programa_do_mcc("5411"), "1")
 
 
 if __name__ == "__main__":
