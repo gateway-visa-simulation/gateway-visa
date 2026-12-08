@@ -18,8 +18,8 @@ def venda(n, centavos, produto="CREDIT_A_VISTA", parcelas=1):
     return lq.Venda(
         conta="4350870000002776", arn=lq.gerar_arn(BIN_ADQ, DATA, n), centavos=centavos,
         codigo_autorizacao=f"A{n:05d}", data_compra=date(2026, 12, 6), produto=produto, parcelas=parcelas,
-        rrn=f"{120600000000 + n:012d}", estabelecimento="ATACADO ORION LTDA", cidade="SAO PAULO", mcc="5411",
-        cep="01310", uf="SP", modo_entrada="07", metodo_portador="2")
+        estabelecimento="ATACADO ORION LTDA", cidade="SAO PAULO", mcc="5411", cep="01310", uf="SP",
+        modo_entrada="07", metodo_portador="2", cnpj="12345678000195", terminal="POS-ORIO")
 
 
 def compensacao(vendas):
@@ -41,7 +41,7 @@ class Arn(unittest.TestCase):
 
 class LayoutCompensacao(unittest.TestCase):
 
-    def test_tc05_tcr0_nas_posicoes_publicas_do_base_ii(self):
+    def test_tc05_tcr0_nas_posicoes_do_base_ii(self):
         v = venda(7, 15050, "CREDIT_PARCELADO", 3)
         l = lq.tcr0_venda(v, DATA)
         self.assertEqual(len(l), 168)
@@ -51,8 +51,7 @@ class LayoutCompensacao(unittest.TestCase):
         self.assertEqual(l[26:49], v.arn)                # ARN 27-49
         self.assertEqual(l[49:57], "10000001")           # Business ID 50-57
         self.assertEqual(l[57:61], "1206")               # data da compra MMDD 58-61
-        self.assertEqual(l[61:73], "000000015050")       # valor de destino 62-73
-        self.assertEqual(l[73:76], "986")
+        self.assertEqual(l[61:76], "000000000000   ")    # valor e moeda de destino: a Visa preenche
         self.assertEqual(l[76:88], "000000015050")       # valor de origem 77-88
         self.assertEqual(l[88:91], "986")
         self.assertEqual(l[91:116].rstrip(), "ATACADO ORION LTDA")
@@ -63,34 +62,59 @@ class LayoutCompensacao(unittest.TestCase):
         self.assertEqual(l[141:144], "SP ")
         self.assertEqual(l[146], "1")                    # uso 147
         self.assertEqual(l[147:149], "00")               # motivo 148-149
+        self.assertEqual(l[149], "8")                    # liquidação doméstica 150
         self.assertEqual(l[151:157], "A00007")           # autorização 152-157
+        self.assertEqual(l[157], "5")                    # terminal lê chip 158
         self.assertEqual(l[159], "2")                    # portador identificado por senha 160
         self.assertEqual(l[161:163], "07")               # aproximação 162-163
-        self.assertEqual(l[163:167], "6341")             # data central de processamento YDDD 164-167
+        self.assertEqual(l[163:167], "0000")             # data central: a Visa preenche
 
-    def test_tcr1_leva_parcelas_produto_e_rrn(self):
-        l = lq.tcr1_venda(venda(7, 15050, "CREDIT_PARCELADO", 3))
-        self.assertEqual(len(l), 168)
-        self.assertEqual(l[0:4], "0501")
-        self.assertEqual(l[4:6], "03")
-        self.assertEqual(l[6:22].rstrip(), "CREDIT_PARCELADO")
-        self.assertEqual(l[22:34], "120600000007")
+    def test_tcr1_tcr2_bra_e_tcr5_do_parcelado(self):
+        v = venda(7, 15050, "CREDIT_PARCELADO", 3)
+        t1, t2, t5 = lq.tcr1_venda(v), lq.tcr2_venda(v), lq.tcr5_venda(v)
+        self.assertTrue(all(len(t) == 168 for t in (t1, t2, t5)))
+        self.assertEqual(t1[0:4], "0501")
+        self.assertEqual(t1[80:95], "12345678000195 ")  # Card Acceptor ID 81-95
+        self.assertEqual(t1[95:103], "POS-ORIO")         # Terminal ID 96-103
+        self.assertEqual(t1[130:132], "03")              # parcelas 131-132
+        self.assertEqual(t2[0:4], "0502")
+        self.assertEqual(t2[16:19], "BR ")               # país 17-19
+        self.assertEqual(t2[22:25], "027")               # prazo do crédito 23-25
+        self.assertEqual(t2[39:41], "11")                # parcelado lojista, 1ª parcela 40-41
+        self.assertEqual(t2[41:46], "99003")             # 99000 + parcelas 42-46
+        self.assertEqual(t2[47:62], "012345678000195")   # CNPJ 48-62
+        self.assertEqual(t5[0:4], "0505")
+        self.assertEqual(t5[19:31], "000000015050")      # valor autorizado 20-31
+        self.assertEqual(t5[34:36], "00")                # resposta 35-36
+        self.assertEqual(t5[166], "C")                   # funding source 167
+
+    def test_debito_liquida_no_dia_e_sai_como_d(self):
+        v = venda(8, 1000, "DEBIT")
+        self.assertEqual(lq.tcr2_venda(v)[22:25], "000")
+        self.assertEqual(lq.tcr2_venda(v)[39:46], "00     ")
+        self.assertEqual(lq.tcr1_venda(v)[130:132], "00")
+        self.assertEqual(lq.tcr5_venda(v)[166], "D")
 
     def test_cabecalho_e_trailers(self):
         linhas = lq.gerar_compensacao(compensacao([venda(1, 1000), venda(2, 2550)])).splitlines()
         self.assertEqual(linhas[0][0:13], "90" + BIN_ADQ + "26341")
         tc91, tc92 = linhas[-2], linhas[-1]
         for t, codigo in ((tc91, "91"), (tc92, "92")):
-            self.assertEqual(t[0:2], codigo)
-            self.assertEqual(t[2:13], BIN_ADQ + "26341")
-            self.assertEqual(t[13:28], "000000000003550")   # soma
-            self.assertEqual(t[28:40], "000000000002")      # vendas
-            self.assertEqual(t[40:46], "000001")            # lote
-            self.assertEqual(t[46:58], "000000000004")      # TCRs (2 por venda)
+            self.assertEqual(t[0:4], codigo + "00")
+            self.assertEqual(t[4:15], BIN_ADQ + "26341")     # BIN 5-10, data 11-15
+            self.assertEqual(t[15:30], "0" * 15)              # valor de destino
+            self.assertEqual(t[30:42], "000000000002")        # vendas 31-42
+            self.assertEqual(t[42:48], "000001")              # lote 43-48
+            self.assertEqual(t[101:116], "000000000003550")   # soma 102-116
+        self.assertEqual(tc91[48:60], "000000000009")         # 8 TCRs + o trailer
+        self.assertEqual(tc91[66:83], "00000001" + "000000003")
+        self.assertEqual(tc92[48:60], "000000000011")         # + cabeçalho e trailer de lote
+        self.assertEqual(tc92[66:83], " " * 8 + "000000004")
+        self.assertEqual(len(linhas), 1 + 4 * 2 + 2)
         self.assertTrue(all(len(l) == 168 for l in linhas))
 
     def test_le_o_que_escreve(self):
-        vendas = [venda(1, 1000), venda(2, 2550, "DEBIT")]
+        vendas = [venda(1, 1000), venda(2, 2550, "DEBIT"), venda(3, 9000, "CREDIT_PARCELADO", 6)]
         lida = lq.ler_compensacao(lq.gerar_compensacao(compensacao(vendas)))
         self.assertEqual(lida.bin_adquirente, BIN_ADQ)
         self.assertEqual(lida.data_processamento, DATA)
@@ -104,7 +128,7 @@ class LayoutCompensacao(unittest.TestCase):
     def test_recusa_trailer_divergente_arn_invalido_e_falta_de_cabecalho(self):
         texto = lq.gerar_compensacao(compensacao([venda(1, 1000)]))
         linhas = texto.splitlines()
-        trailer_errado = linhas[-1][:13] + "000000000000999" + linhas[-1][28:]
+        trailer_errado = linhas[-1][:101] + "000000000000999" + linhas[-1][116:]
         with self.assertRaisesRegex(ValueError, "trailer"):
             lq.ler_compensacao("\n".join(linhas[:-1] + [trailer_errado]))
         arn_errado = linhas[1][:48] + str((int(linhas[1][48]) + 1) % 10) + linhas[1][49:]
@@ -137,21 +161,25 @@ class Liquidacao(unittest.TestCase):
         self.assertEqual(d[80:88], "20261208")          # D+1
         self.assertEqual(d[88:91], "100")
 
-        vss = next(l for l in linhas if l.startswith("46"))
-        self.assertEqual(vss[4:10], BIN_ADQ)
-        self.assertEqual(vss[10:17], "VSS-110")
-        self.assertEqual(vss[17:25], "20261208")
-        self.assertEqual(vss[28:37], "000000003")
-        self.assertEqual(vss[37:52], "000000000030000")   # bruto
-        self.assertEqual(vss[52:67], "000000000000320")   # intercâmbio
-        self.assertEqual(vss[67:82], "000000000029680")   # líquido
-        self.assertEqual(vss[82], "C")
+        vss0, vss1 = [l for l in linhas if l.startswith("46")]
+        self.assertEqual(vss0[0:4], "4600")
+        self.assertEqual(vss0[4:10], BIN_ADQ)               # destino 5-10
+        self.assertEqual(vss0[10:16], lq.BIN_VISA)          # origem 11-16
+        self.assertEqual(vss0[29:36], "2026342")            # data do relatório CCYYDDD 30-36 (08/12)
+        self.assertEqual(vss0[58:63], "V2110")              # grupo, subgrupo e número do relatório 59-63
+        self.assertEqual(vss0[144:147], "986")              # moeda de liquidação 145-147
+        self.assertEqual(vss1[0:4], "4601")
+        self.assertEqual(vss1[4:13], "000000003")
+        self.assertEqual(vss1[13:28], "000000000030000")   # bruto
+        self.assertEqual(vss1[28:43], "000000000000320")   # intercâmbio
+        self.assertEqual(vss1[43:58], "000000000029680")   # líquido
+        self.assertEqual(vss1[58], "C")
 
         trailer = linhas[-1]
-        self.assertEqual(trailer[0:2], "92")
-        self.assertEqual(trailer[13:28], "000000000030000")
-        self.assertEqual(trailer[28:40], "000000000003")
-        self.assertEqual(trailer[46:58], "000000000004")   # 3 TC 50 + 1 TC 46
+        self.assertEqual(trailer[0:4], "9200")
+        self.assertEqual(trailer[30:42], "000000000003")
+        self.assertEqual(trailer[48:60], "000000000007")   # cabeçalho + 3 TC 50 + 2 TC 46 + trailer
+        self.assertEqual(trailer[101:116], "000000000030000")
 
     def test_intercambio_arredonda_meio_centavo_para_cima(self):
         self.assertEqual(lq.intercambio(125, "DEBIT"), 1)        # 0,625 centavo
