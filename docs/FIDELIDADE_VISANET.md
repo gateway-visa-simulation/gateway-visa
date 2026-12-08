@@ -30,8 +30,8 @@ Levantamento de 05/12/2026, no código do `gateway-visa`, do `orionpay-switch-ad
 
 | # | Comportamento | VisaNet real | Simulador hoje | OrionPay hoje | Estado | Item |
 |---|---|---|---|---|---|---|
-| 2.1 | Estorno (reversal) | `0400` → `0410`, com os dados da venda original (DE 90) para o emissor desfazer a reserva | `0400` devolve saldo ao cartão pelo PAN e valor, sem conferir a venda original | O estorno do merchant não chega ao switch (FIN-17) | Simplificado | SIM-02 |
-| 2.2 | Estorno por queda (aviso) | `0420` → `0430`, reenviado até confirmação (store-and-forward) | `0420` recebe `06` (não suportado); DE 90 nem existe no parser | O switch manda `0420` só com o STAN, sem PAN nem valor | Falta | SIM-02 |
+| 2.1 | Estorno (reversal) | `0400` → `0410`, com os dados da venda original (DE 90) para o emissor desfazer a reserva | `0400` casado com a venda aprovada no registro do emissor (MTI e STAN do DE 90, terminal, valor e RRN); devolve ao cartão uma vez e marca a venda (`reversed_at`); estorno repetido responde `00` sem devolver de novo; venda inexistente `25`; sem DE 90 `30` | Portal → merchant-service → switch (`RefundTransaction`, 0400 com DE 90, sem PAN) até o corte da compensação; venda REVERSED, parcelas canceladas, o que já foi pago sai do saldo (FIN-17). Depois do corte, recusa: falta o crédito TC 06 | Fiel até a compensação | SIM-02 / SIM-09 |
+| 2.2 | Estorno por queda (aviso) | `0420` → `0430`, reenviado até confirmação (store-and-forward) | `0420` aceito e respondido com `0430`, pela mesma busca do 0400 (sem DE 90, usa o STAN do DE 11, caso do aviso de venda que deu timeout) | O switch monta o `0420` como cópia do 0400 (com DE 90) ou com o STAN da venda; mas o SAF não reenvia: o 0420 nunca sai do switch (SAF-01). Estorno sem resposta é recusado ao lojista e pode ser repetido com segurança | Simplificado | SIM-02 / SAF-01 |
 | 2.3 | Avisos (`0120`/`0220`) | Notificação de algo já decidido (ex.: stand-in); não reautoriza | `0220` é processado como uma venda nova | — | Simplificado | SIM-07 |
 
 ## 3. Rede e disponibilidade

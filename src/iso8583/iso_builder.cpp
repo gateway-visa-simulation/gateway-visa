@@ -56,6 +56,8 @@ IsoMessage IsoBuilder::build_response(const IsoMessage& request, const string& r
         response.mti = "0210";
     } else if (request.mti == "0400") {
         response.mti = "0410";
+    } else if (request.mti == "0420") {
+        response.mti = "0430";
     } else {
         // Fallback genérico para outros tipos de mensagem
         response.mti = request.mti; // Mantém o MTI para mensagens não esperadas

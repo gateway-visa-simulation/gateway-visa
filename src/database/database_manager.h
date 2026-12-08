@@ -12,6 +12,7 @@
 
 #include "db_structures.h" // Inclui as estruturas de dados do arquivo separado
 #include "../iso8583/iso_message.h" // Para logTransaction
+#include "../issuer/reversal_key.h"
 #include "../common/logger.h" // Para LOG_ERROR, LOG_INFO, etc.
 
 using namespace std;
@@ -62,7 +63,14 @@ public:
 
     // --- Logging ---
     // Loga a transação usando consultas parametrizadas para evitar SQL Injection
-    void logTransaction(const IsoMessage& msg, const string& response_code, const string& status, const string& issuer_id = "UNKNOWN");
+    // rrn/auth_code: DE 37 e DE 38 da resposta aprovada; ficam no registro da venda para o estorno casar com ela.
+    void logTransaction(const IsoMessage& msg, const string& response_code, const string& status, const string& issuer_id = "UNKNOWN",
+                        const string& rrn = "", const string& auth_code = "");
+
+    // Estorno (0400) ou aviso de desfazimento (0420): acha a venda aprovada no registro do emissor, devolve o valor ao
+    // cartão e marca a venda como estornada, tudo numa transação. Estorno repetido não devolve de novo.
+    enum class ReversalOutcome { REVERSED, ALREADY_REVERSED, NOT_FOUND, FAILED };
+    ReversalOutcome reverseOriginalSale(const OriginalSaleKey& key, const string& reversal_stan);
 
     // Recarrega todas as configurações e tabelas de cache
     void refreshCache();

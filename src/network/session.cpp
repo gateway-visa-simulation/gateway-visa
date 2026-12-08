@@ -1,4 +1,5 @@
 #include "session.h"
+#include "../issuer/issuer_service.h"
 #include "session_registry.h"
 #include "../common/logger.h"
 #include "../iso8583/iso_parser.h"
@@ -110,9 +111,22 @@ void Session::process_message(const vector<uint8_t> &data) {
             return;
         }
 
-        if (req.mti == "0100" || req.mti == "0200" || req.mti == "0400" || req.mti == "0220") {
+        // Estorno (0400) e aviso de desfazimento (0420): o emissor procura a venda no próprio registro. Não passam pelo
+        // roteamento por BIN porque não trazem o PAN (o adquirente identifica a venda pelo DE 90). O 0420 sempre recebe
+        // 0430 (o aviso é confirmado mesmo quando não há o que desfazer).
+        if (req.mti == "0400" || req.mti == "0420") {
+            string response_code = IssuerService::get_instance().process_reversal(req);
+            auto res = IsoBuilder::build_response(req, response_code);
+            DatabaseManager::getInstance().logTransaction(req, response_code,
+                                                          response_code == "00" ? "REVERSED" : "REVERSAL_DENIED");
+            MetricsRegistry::get().record_response_code(response_code);
+            do_write(IsoParser::build(res));
+            return;
+        }
 
-            if (req.mti != "0400") {
+        if (req.mti == "0100" || req.mti == "0200" || req.mti == "0220") {
+
+            {
                 bool has_mac = req.has_field(64) || req.has_field(128);
 
                 if (has_mac) {
@@ -220,7 +234,9 @@ void Session::process_message(const vector<uint8_t> &data) {
             string response_code = Router::get_instance().route(req);
             string status = (response_code == "00") ? "APPROVED" : "DENIED";
             auto res = IsoBuilder::build_response(req, response_code);
-            DatabaseManager::getInstance().logTransaction(req, response_code, status, issuer_id);
+            // RRN e código de autorização ficam no registro da venda: o estorno casa com ela por eles
+            DatabaseManager::getInstance().logTransaction(req, response_code, status, issuer_id,
+                                                          res.get_field(37), res.get_field(38));
             MetricsRegistry::get().record_response_code(response_code);
             auto res_data = IsoParser::build(res);
             do_write(res_data);

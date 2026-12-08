@@ -1,4 +1,5 @@
 #include "issuer_service.h"
+#include "reversal_key.h"
 #include "../common/logger.h"
 #include "../security/hsm.h"
 #include "../database/database_manager.h"
@@ -73,31 +74,26 @@ string IssuerService::process_transaction(const IsoMessage& req) {
 }
 
 string IssuerService::process_reversal(const IsoMessage& req) {
-    string pan = req.get_field(2);
-    if (pan.empty()) return "14";
-
-    // Busca o cartão para garantir que existe
-    auto card_opt = DatabaseManager::getInstance().lookupCard(pan);
-    if (!card_opt) {
-        return "14"; // Invalid card number
+    // Estorno (0400) e aviso de desfazimento (0420) casados com a venda original (FIN-17 / SIM-02, matriz 2.1 e 2.2).
+    // Antes devolvia saldo só pelo PAN e pelo valor, sem conferir a venda: estorno repetido devolvia duas vezes.
+    auto key = original_sale_key(req);
+    if (!key) {
+        LOG_WARN("Estorno STAN {} sem dados da venda original (DE 90). Recusado com 30.", req.get_field(11));
+        return "30"; // Format error
     }
 
-    double amount = 0.0;
-    if (req.has_field(4)) {
-        // CORREÇÃO LOCALE-SAFE: Usa um stringstream com o locale "classic"
-        std::stringstream ss(req.get_field(4));
-        ss.imbue(std::locale::classic());
-        double amount_in_cents;
-        ss >> amount_in_cents;
-        amount = amount_in_cents / 100.0;
+    switch (DatabaseManager::getInstance().reverseOriginalSale(*key, req.get_field(11))) {
+        case DatabaseManager::ReversalOutcome::REVERSED:
+            return "00";
+        case DatabaseManager::ReversalOutcome::ALREADY_REVERSED:
+            // Repetição (ex.: reenvio do 0420 pelo SAF): confirma sem devolver de novo
+            LOG_INFO("Estorno da venda STAN {} já processado antes: confirmado sem nova devolução.", key->stan);
+            return "00";
+        case DatabaseManager::ReversalOutcome::NOT_FOUND:
+            LOG_WARN("Estorno: venda original STAN {} terminal '{}' não encontrada.", key->stan, key->terminal_id);
+            return "25"; // Unable to locate original transaction
+        case DatabaseManager::ReversalOutcome::FAILED:
+        default:
+            return "96";
     }
-
-    // Realiza o estorno do saldo
-    if (!DatabaseManager::getInstance().refundCardBalance(pan, amount)) {
-        LOG_WARN("Falha ao processar estorno e devolver saldo para o PAN: {}", req.mask_pan());
-        return "96"; // System Malfunction
-    }
-
-    LOG_INFO("Reversal processado localmente e APROVADO para PAN: {}", req.mask_pan());
-    return "00";
 }

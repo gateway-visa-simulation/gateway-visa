@@ -68,6 +68,8 @@ static void initialize_field_defs() {
     field_defs[63] = {63, 999, FieldFormat::LLLVAR, FieldEncoding::ASCII};
     field_defs[64] = {64, 8, FieldFormat::FIXED, FieldEncoding::BINARY};
     field_defs[70] = {70, 3, FieldFormat::FIXED, FieldEncoding::ASCII};
+    // DE 90 Original Data Elements (n42): MTI + STAN + data/hora + adquirente + repassador da venda original
+    field_defs[90] = {90, 42, FieldFormat::FIXED, FieldEncoding::BCD};
     field_defs[128] = {128, 8, FieldFormat::FIXED, FieldEncoding::BINARY};
 }
 

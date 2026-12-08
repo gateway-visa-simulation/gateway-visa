@@ -64,6 +64,7 @@ add_executable(gateway_visa
         src/switch/transaction_manager.cpp
         src/switch/circuit_breaker.cpp
         src/issuer/issuer_service.cpp
+        src/issuer/reversal_key.cpp
         src/metrics/metrics_registry.cpp
         src/persistence/transaction_repository.cpp
         src/mapper/iso_to_json.cpp
@@ -115,3 +116,10 @@ add_test(NAME config_path COMMAND test_config_path)
 add_executable(test_iso_response test/test_iso_response.cpp src/iso8583/iso_builder.cpp src/iso8583/iso_message.cpp)
 target_include_directories(test_iso_response PRIVATE src)
 add_test(NAME iso_response COMMAND test_iso_response)
+
+# Estorno casado com a venda: chave da venda original (DE 90 / SAF) e DE 90 na mensagem (FIN-17 / SIM-02)
+add_executable(test_reversal test/test_reversal.cpp src/issuer/reversal_key.cpp src/iso8583/iso_builder.cpp
+        src/iso8583/iso_message.cpp src/iso8583/iso_parser.cpp src/iso8583/bitmap.cpp src/iso8583/field.cpp src/common/logger.cpp)
+target_include_directories(test_reversal PRIVATE src)
+target_link_libraries(test_reversal PRIVATE spdlog::spdlog)
+add_test(NAME reversal COMMAND test_reversal)

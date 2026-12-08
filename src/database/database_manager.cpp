@@ -87,7 +87,7 @@ void DatabaseManager::startCacheRefreshThread() {
 
 // --- Logging ---
 void DatabaseManager::logTransaction(const IsoMessage &msg, const std::string &response_code, const std::string &status,
-                                     const std::string &issuer_id) {
+                                     const std::string &issuer_id, const std::string &rrn, const std::string &auth_code) {
     if (!is_initialized_) {
         LOG_WARN("DatabaseManager não inicializado, não é possível logar transação.");
         return;
@@ -128,12 +128,15 @@ void DatabaseManager::logTransaction(const IsoMessage &msg, const std::string &r
             db_issuer_id = issuer_id;
         }
 
+        std::optional<std::string> db_rrn = rrn.empty() ? std::nullopt : std::optional<std::string>(rrn);
+        std::optional<std::string> db_auth = auth_code.empty() ? std::nullopt : std::optional<std::string>(auth_code);
         txn.exec_params(
             "INSERT INTO visa.visanet_network_log "
-            "(stan, mti, pan_masked, amount, processing_code, terminal_id, merchant_id, issuer_id, response_code, status, request_timestamp) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())",
+            "(stan, mti, pan_masked, amount, processing_code, terminal_id, merchant_id, issuer_id, response_code, status, "
+            "rrn, auth_code, request_timestamp) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())",
             stan, mti, pan_masked, amount, processing_code, terminal_id, merchant_id, db_issuer_id, response_code,
-            status
+            status, db_rrn, db_auth
         );
         txn.commit();
         LOG_DEBUG("Transação salva no network_log (STAN: {})", stan);
@@ -306,6 +309,75 @@ bool DatabaseManager::refundCardBalance(const std::string &pan, double amount) {
     return false;
 }
 
+
+DatabaseManager::ReversalOutcome DatabaseManager::reverseOriginalSale(const OriginalSaleKey &key,
+                                                                     const std::string &reversal_stan) {
+    try {
+        std::lock_guard<std::mutex> db_lock(db_mutex_);
+        connect_if_needed();
+        if (!conn_ || !conn_->is_open()) {
+            LOG_ERROR("Conexão com o banco de dados não está ativa para reverseOriginalSale.");
+            return ReversalOutcome::FAILED;
+        }
+
+        pqxx::work txn(*conn_);
+        // Venda aprovada mais recente com esse STAN (6 dígitos, se repete): terminal, valor e RRN estreitam a busca
+        // quando vierem no estorno. FOR UPDATE: dois estornos simultâneos da mesma venda não devolvem duas vezes.
+        std::optional<double> amount = key.amount;
+        pqxx::result found = txn.exec_params(
+            "SELECT id, pan_masked, amount, reversed_at IS NOT NULL AS already "
+            "FROM visa.visanet_network_log "
+            "WHERE mti = $1 AND response_code = '00' AND stan = $2 "
+            "  AND ($3 = '' OR terminal_id = $3) "
+            "  AND ($4::numeric IS NULL OR amount = $4::numeric) "
+            "  AND ($5 = '' OR rrn IS NULL OR rrn = $5) "
+            "ORDER BY id DESC LIMIT 1 FOR UPDATE",
+            key.mti, key.stan, key.terminal_id, amount, key.rrn);
+
+        if (found.empty()) {
+            txn.abort();
+            return ReversalOutcome::NOT_FOUND;
+        }
+        const auto row = found[0];
+        if (row["already"].as<bool>()) {
+            txn.abort();
+            return ReversalOutcome::ALREADY_REVERSED;
+        }
+
+        const long long log_id = row["id"].as<long long>();
+        const std::string card_masked = row["pan_masked"].c_str();
+        const double original_amount = row["amount"].as<double>();
+
+        // O cartão é identificado pelo PAN mascarado (chave da tabela de cartões): o estorno não precisa trafegar o PAN.
+        pqxx::result card = txn.exec_params(
+            "UPDATE visa.visanet_simulated_cards "
+            "SET balance = balance + $1, daily_spent = GREATEST(daily_spent - $1, 0) "
+            "WHERE card_number_masked = $2",
+            original_amount, card_masked);
+        if (card.affected_rows() == 0) {
+            LOG_ERROR("Estorno: cartão {} da venda original (log {}) não encontrado.", card_masked, log_id);
+            txn.abort();
+            return ReversalOutcome::FAILED;
+        }
+
+        txn.exec_params(
+            "UPDATE visa.visanet_network_log SET reversed_at = NOW(), reversal_stan = $2 WHERE id = $1",
+            log_id, reversal_stan);
+        txn.commit();
+
+        {
+            // O cache é por PAN limpo, que o estorno não tem: limpa tudo (o próximo uso recarrega do banco)
+            std::unique_lock<std::shared_mutex> lock(card_cache_mutex_);
+            card_cache_.clear();
+        }
+        LOG_INFO("Estorno: venda STAN {} (log {}) estornada; R$ {:.2f} devolvidos ao cartão {}.",
+                 key.stan, log_id, original_amount, card_masked);
+        return ReversalOutcome::REVERSED;
+    } catch (const std::exception &e) {
+        LOG_ERROR("Erro ao estornar venda original no PostgreSQL: {}", e.what());
+        return ReversalOutcome::FAILED;
+    }
+}
 
 // --- Métodos Privados de Cache ---
 
