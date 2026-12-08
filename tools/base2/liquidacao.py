@@ -137,13 +137,31 @@ def data_liquidacao(v: "Venda", data_compensacao: date) -> date:
     return calendario.prazo(data_compensacao, DIAS_DEBITO if v.produto == "DEBIT" else DIAS_CREDITO)
 
 
+_SQL_PRODUTOS = "SELECT bin_prefix, visa_product_id FROM visa.visanet_bin_table WHERE visa_product_id IS NOT NULL"
+
+
 def carregar_produtos_bin(dsn: str) -> dict[str, str]:
-    """BIN -> código de produto Visa, da tabela de BINs do simulador (como a tabela de BINs da Visa)."""
+    """BIN -> código de produto Visa, da tabela de BINs do simulador (como a tabela de BINs da Visa).
+
+    Usa o psycopg2 se estiver instalado; senão o psql (com python -I o pacote do usuário não carrega).
+    """
     try:
         import psycopg2
         with psycopg2.connect(dsn, connect_timeout=3) as conn, conn.cursor() as cur:
-            cur.execute("SELECT bin_prefix, visa_product_id FROM visa.visanet_bin_table WHERE visa_product_id IS NOT NULL")
+            cur.execute(_SQL_PRODUTOS)
             return {b.strip(): p.strip() for b, p in cur.fetchall()}
+    except ImportError:
+        pass
+    except Exception as e:
+        print(f"aviso: tabela de BINs indisponível ({e.__class__.__name__}); todo cartão vira Classic", file=sys.stderr)
+        return {}
+    try:
+        import subprocess
+        r = subprocess.run(["psql", dsn + " connect_timeout=3", "-At", "-F", ";", "-c", _SQL_PRODUTOS],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip())
+        return {b.strip(): p.strip() for b, p in (l.split(";") for l in r.stdout.splitlines() if ";" in l)}
     except Exception as e:  # sem banco: segue com o padrão, avisando
         print(f"aviso: tabela de BINs indisponível ({e.__class__.__name__}); todo cartão vira Classic", file=sys.stderr)
         return {}
