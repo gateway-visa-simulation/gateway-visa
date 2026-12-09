@@ -89,6 +89,10 @@ string IssuerService::process_reversal(const IsoMessage& req) {
             // Repetição (ex.: reenvio do 0420 pelo SAF): confirma sem devolver de novo
             LOG_INFO("Estorno da venda STAN {} já processado antes: confirmado sem nova devolução.", key->stan);
             return "00";
+        case DatabaseManager::ReversalOutcome::ALREADY_CAPTURED:
+            LOG_WARN("Estorno: venda STAN {} já foi capturada na compensação; cabe crédito (TC 06), não estorno. "
+                     "Recusado com 12.", key->stan);
+            return "12"; // Invalid transaction
         case DatabaseManager::ReversalOutcome::NOT_FOUND:
             LOG_WARN("Estorno: venda original STAN {} terminal '{}' não encontrada.", key->stan, key->terminal_id);
             return "25"; // Unable to locate original transaction

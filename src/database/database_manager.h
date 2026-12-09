@@ -69,7 +69,7 @@ public:
 
     // Estorno (0400) ou aviso de desfazimento (0420): acha a venda aprovada no registro do emissor, devolve o valor ao
     // cartão e marca a venda como estornada, tudo numa transação. Estorno repetido não devolve de novo.
-    enum class ReversalOutcome { REVERSED, ALREADY_REVERSED, NOT_FOUND, FAILED };
+    enum class ReversalOutcome { REVERSED, ALREADY_REVERSED, ALREADY_CAPTURED, NOT_FOUND, FAILED };
     ReversalOutcome reverseOriginalSale(const OriginalSaleKey& key, const string& reversal_stan);
 
     // Recarrega todas as configurações e tabelas de cache

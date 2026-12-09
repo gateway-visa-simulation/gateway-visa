@@ -123,3 +123,10 @@ add_executable(test_reversal test/test_reversal.cpp src/issuer/reversal_key.cpp 
 target_include_directories(test_reversal PRIVATE src)
 target_link_libraries(test_reversal PRIVATE spdlog::spdlog)
 add_test(NAME reversal COMMAND test_reversal)
+
+# Autorização 0100 (SIM-01): lê os bytes que o switch manda (DE 3, 7, 14, 18, 22 n4, 25, 42, 43, 55) e responde 0110
+add_executable(test_authorization_0100 test/test_authorization_0100.cpp src/iso8583/iso_builder.cpp
+        src/iso8583/iso_message.cpp src/iso8583/iso_parser.cpp src/iso8583/bitmap.cpp src/iso8583/field.cpp src/common/logger.cpp)
+target_include_directories(test_authorization_0100 PRIVATE src)
+target_link_libraries(test_authorization_0100 PRIVATE spdlog::spdlog)
+add_test(NAME authorization_0100 COMMAND test_authorization_0100)

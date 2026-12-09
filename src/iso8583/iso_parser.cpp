@@ -51,7 +51,10 @@ static void initialize_field_defs() {
     field_defs[12] = {12, 6, FieldFormat::FIXED, FieldEncoding::BCD};
     field_defs[13] = {13, 4, FieldFormat::FIXED, FieldEncoding::BCD};
     field_defs[14] = {14, 4, FieldFormat::FIXED, FieldEncoding::BCD};
-    field_defs[22] = {22, 3, FieldFormat::FIXED, FieldEncoding::BCD};
+    field_defs[18] = {18, 4, FieldFormat::FIXED, FieldEncoding::BCD};   // MCC (SIM-01)
+    // DE 22 n4, como na Visa: modo de entrada do PAN (2) + capacidade de PIN (1) + 0. Com 3 posições o BCD ímpar
+    // do switch (zero à esquerda) era lido como os 3 primeiros dígitos: "071" virava "007".
+    field_defs[22] = {22, 4, FieldFormat::FIXED, FieldEncoding::BCD};
     field_defs[24] = {24, 3, FieldFormat::FIXED, FieldEncoding::BCD};
     field_defs[25] = {25, 2, FieldFormat::FIXED, FieldEncoding::BCD};
     field_defs[32] = {32, 11, FieldFormat::LLVAR, FieldEncoding::BCD};
@@ -61,6 +64,7 @@ static void initialize_field_defs() {
     field_defs[39] = {39, 2, FieldFormat::FIXED, FieldEncoding::ASCII};
     field_defs[41] = {41, 8, FieldFormat::FIXED, FieldEncoding::ASCII};
     field_defs[42] = {42, 15, FieldFormat::FIXED, FieldEncoding::ASCII};
+    field_defs[43] = {43, 40, FieldFormat::FIXED, FieldEncoding::ASCII};  // nome (25) + cidade (13) + país (2)
     field_defs[49] = {49, 3, FieldFormat::FIXED, FieldEncoding::ASCII};
     field_defs[52] = {52, 8, FieldFormat::FIXED, FieldEncoding::BINARY};
     field_defs[55] = {55, 999, FieldFormat::LLLVAR, FieldEncoding::BINARY};

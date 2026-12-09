@@ -232,7 +232,9 @@ void Session::process_message(const vector<uint8_t> &data) {
             }
 
             string response_code = Router::get_instance().route(req);
-            string status = (response_code == "00") ? "APPROVED" : "DENIED";
+            // SIM-01: 0100 aprovado só reserva o valor (AUTHORIZED); a cobrança é a captura, quando a venda chega na
+            // compensação (batch Base II marca CAPTURED). 0200 (single message) é cobrança na hora (APPROVED).
+            string status = response_code != "00" ? "DENIED" : (req.mti == "0100" ? "AUTHORIZED" : "APPROVED");
             auto res = IsoBuilder::build_response(req, response_code);
             // RRN e código de autorização ficam no registro da venda: o estorno casa com ela por eles
             DatabaseManager::getInstance().logTransaction(req, response_code, status, issuer_id,

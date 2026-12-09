@@ -130,13 +130,17 @@ void DatabaseManager::logTransaction(const IsoMessage &msg, const std::string &r
 
         std::optional<std::string> db_rrn = rrn.empty() ? std::nullopt : std::optional<std::string>(rrn);
         std::optional<std::string> db_auth = auth_code.empty() ? std::nullopt : std::optional<std::string>(auth_code);
+        // SIM-01: MCC (DE 18) e modo de entrada (DE 22) da autorização, para o console e a conferência na compensação
+        std::optional<std::string> db_mcc = msg.has_field(18) ? std::optional<std::string>(msg.get_field(18)) : std::nullopt;
+        std::optional<std::string> db_entry_mode =
+                msg.has_field(22) ? std::optional<std::string>(msg.get_field(22)) : std::nullopt;
         txn.exec_params(
             "INSERT INTO visa.visanet_network_log "
             "(stan, mti, pan_masked, amount, processing_code, terminal_id, merchant_id, issuer_id, response_code, status, "
-            "rrn, auth_code, request_timestamp) "
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())",
+            "rrn, auth_code, mcc, pos_entry_mode, request_timestamp) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, NOW())",
             stan, mti, pan_masked, amount, processing_code, terminal_id, merchant_id, db_issuer_id, response_code,
-            status, db_rrn, db_auth
+            status, db_rrn, db_auth, db_mcc, db_entry_mode
         );
         txn.commit();
         LOG_DEBUG("Transação salva no network_log (STAN: {})", stan);
@@ -325,9 +329,10 @@ DatabaseManager::ReversalOutcome DatabaseManager::reverseOriginalSale(const Orig
         // quando vierem no estorno. FOR UPDATE: dois estornos simultâneos da mesma venda não devolvem duas vezes.
         std::optional<double> amount = key.amount;
         pqxx::result found = txn.exec_params(
-            "SELECT id, pan_masked, amount, reversed_at IS NOT NULL AS already "
+            "SELECT id, pan_masked, amount, reversed_at IS NOT NULL AS already, captured_at IS NOT NULL AS captured "
             "FROM visa.visanet_network_log "
-            "WHERE mti = $1 AND response_code = '00' AND stan = $2 "
+            // SIM-01: a venda é 0100 desde a troca; as antigas (0200) também são achadas. $1 fica para o log.
+            "WHERE mti IN ('0100', '0200') AND ($1 <> '') AND response_code = '00' AND stan = $2 "
             "  AND ($3 = '' OR terminal_id = $3) "
             "  AND ($4::numeric IS NULL OR amount = $4::numeric) "
             "  AND ($5 = '' OR rrn IS NULL OR rrn = $5) "
@@ -342,6 +347,12 @@ DatabaseManager::ReversalOutcome DatabaseManager::reverseOriginalSale(const Orig
         if (row["already"].as<bool>()) {
             txn.abort();
             return ReversalOutcome::ALREADY_REVERSED;
+        }
+        if (row["captured"].as<bool>()) {
+            // Dual message: a reserva já virou cobrança na compensação. Desfazer agora é crédito ao portador (TC 06 no
+            // Base II), não estorno de autorização.
+            txn.abort();
+            return ReversalOutcome::ALREADY_CAPTURED;
         }
 
         const long long log_id = row["id"].as<long long>();
