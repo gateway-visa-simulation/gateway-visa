@@ -303,10 +303,15 @@ A Visa doméstica liquida cada venda na **data da compensação + N dias corrido
 domingo e feriado nacional bancário: `calendario.py`). N é o settlement type do TCR 2 BRA: **27 no crédito** (à vista
 ou parcelado) e **0 no débito**. Mesma regra do sistema de referência.
 
-O simulador grava **um arquivo de liquidação por data**: o que já venceu vai para a pasta de entrada do interchange; o
-que vence depois fica em `<pasta de entrada>/../visa_agendada` e só é entregue no dia, por
-`python liquidacao.py entregar <pasta de entrada>`. Cada arquivo tem o seu VSS-110 (o líquido daquela data).
-`--dias-liquidacao N` ignora o prazo e liquida tudo em D+N num arquivo só (teste ponta a ponta).
+**No ambiente, quem faz isso é o batch Base II do `visanet-admin-backend`** (Spring Batch, mesma regra em Java,
+conferida byte a byte com este simulador): recebe a compensação do outbox a cada 5 minutos, agenda cada venda e entrega
+**um arquivo por data de liquidação** às 06:00 (e na subida). Monitor no console VisaNet > Liquidação Base II.
+
+O `liquidacao.py` continua como ferramenta de teste (divergências injetadas, `--dias-liquidacao N` para liquidar tudo
+em D+N num arquivo só, usado pelo teste ponta a ponta). Antes de liquidar, ele marca a compensação como `IGNORED` na
+tabela do batch, para a venda não ser liquidada duas vezes, e recusa a compensação que o batch já recebeu. Sem
+`--dias-liquidacao`, grava as liquidações futuras em `<pasta de entrada>/../visa_agendada` (entregues por
+`python liquidacao.py entregar <pasta de entrada>`). Cada arquivo tem o seu VSS-110 (o líquido daquela data).
 
 ## Intercâmbio
 

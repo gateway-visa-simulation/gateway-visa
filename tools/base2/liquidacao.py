@@ -478,6 +478,36 @@ def processar(arquivo_compensacao: Path, pasta_entrada: Path, div: Divergencias,
     return destinos
 
 
+def reservar_no_batch(nome_compensacao: str, dsn: str) -> None:
+    """Avisa o batch Base II do visanet-admin-backend que esta compensação foi liquidada por aqui.
+
+    O batch recebe sozinho toda compensação nova do outbox; sem o aviso, a mesma venda seria liquidada duas vezes (o
+    interchange marcaria a segunda como duplicada). Grava a compensação como IGNORED em visa.base2_clearing_file; se
+    o batch já a recebeu (ACCEPTED), não liquida de novo. Sem a tabela (batch não instalado), segue normalmente.
+    """
+    import subprocess
+    nome = nome_compensacao.replace("'", "''")
+    sql = ("DO $$ BEGIN IF to_regclass('visa.base2_clearing_file') IS NOT NULL THEN "
+           "INSERT INTO visa.base2_clearing_file (file_name, status, message) "
+           f"VALUES ('{nome}', 'IGNORED', 'liquidado pelo liquidacao.py (teste), fora do batch') "
+           "ON CONFLICT (file_name) DO NOTHING; END IF; END $$; "
+           "SELECT CASE WHEN to_regclass('visa.base2_clearing_file') IS NULL THEN '' ELSE "
+           f"(SELECT status || ';' || COALESCE(message, '') FROM visa.base2_clearing_file WHERE file_name = '{nome}') END")
+    try:
+        r = subprocess.run(["psql", dsn + " connect_timeout=3", "-At", "-c", sql], capture_output=True, text=True,
+                           timeout=10)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"aviso: não foi possível avisar o batch Base II ({e.__class__.__name__})", file=sys.stderr)
+        return
+    if r.returncode != 0:
+        print(f"aviso: não foi possível avisar o batch Base II: {r.stderr.strip()}", file=sys.stderr)
+        return
+    status = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
+    if status and not status.startswith("IGNORED;liquidado pelo liquidacao.py"):
+        raise RuntimeError(f"{nome_compensacao} já foi recebida pelo batch Base II ({status.split(';')[0]}); "
+                           "liquidar de novo duplicaria as vendas")
+
+
 def entregar(pasta_entrada: Path, hoje: date | None = None) -> list[Path]:
     """Move para a pasta de entrada os arquivos agendados cuja data chegou (a Visa manda no dia da liquidação)."""
     hoje = hoje or date.today()
@@ -520,6 +550,12 @@ def main(argv: list[str] | None = None) -> int:
 
     div = Divergencias(a.omitir, a.alterar_valor, a.duplicar, a.desconhecidas)
     produtos_bin = {} if a.sem_banco else carregar_produtos_bin(a.dsn)
+    if not a.sem_banco:
+        try:
+            reservar_no_batch(a.arquivo_compensacao.name, a.dsn)
+        except RuntimeError as e:
+            print(f"erro: {e}", file=sys.stderr)
+            return 2
     for destino in processar(a.arquivo_compensacao, a.pasta_entrada, div, dias_liquidacao=a.dias_liquidacao,
                              produtos_bin=produtos_bin):
         detalhes = sum(1 for l in destino.read_text().splitlines() if l.startswith("50"))
