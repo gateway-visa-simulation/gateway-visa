@@ -1,0 +1,14 @@
+{
+  "database": {
+    "connection_string": "host=${DB_HOST} port=${DB_PORT} dbname=${DB_NAME} user=${DB_USER} password=${DB_PASSWORD}"
+  },
+  "cache": {
+    "refresh_interval_sec": ${CACHE_REFRESH_SEC}
+  },
+  "server": {
+    "port": ${SERVER_PORT}
+  },
+  "development": {
+    "enable_network_bypass": false
+  }
+}
