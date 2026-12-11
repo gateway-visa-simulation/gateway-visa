@@ -1,0 +1,4 @@
+# Rodam dentro do container Linux: com CRLF o shebang quebra ("/bin/sh^M")
+*.sh text eol=lf
+docker/* text eol=lf
+Dockerfile* text eol=lf
