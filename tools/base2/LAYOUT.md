@@ -340,3 +340,30 @@ Exemplo: Classic, supermercado, crédito à vista: 1,17 − 0,27 = **0,90%**; em
 - Sem TC 06 (crédito ao portador, estorno depois da compensação) nem TC 07: SIM-09. O ARN do cancelamento começa com `7`.
 - Sem TCR 7 (dados do chip): o sistema de referência manda nas vendas com chip; a OrionPay ainda não guarda o
   criptograma e os dados EMV para a compensação.
+
+## Cadastro de lojistas (AMMF, TC 50)
+
+A Visa liquida com a adquirente, mas precisa conhecer cada lojista (intercâmbio, risco, disputas): a adquirente manda o
+cadastro no **AMMF** (Acquirer Merchant Master File), serviço `AMMF03`. Layout conferido com o sistema de referência.
+Quem escreve: `orionpay-interchange-visa` (`AmmfRegistrationService`, todo dia às 21h ou
+`POST :8097/jobs/launch/merchant-registration`), em `outbox/AMMF_A<BIN>_D<yyyyMMdd>_S<seq>.txt`. Quem lê: o batch
+Base II do `visanet-admin-backend`, que devolve `data/inbox/visa_ammf_return_*.txt`.
+
+Arquivo: TC 90, cinco registros TC 50 por lojista e TC 91/92 (31-42: quantidade de lojistas).
+
+| TCR | Posições |
+|---|---|
+| 0 | 5-10 destino (BIN Visa), 11-16 origem (BIN da adquirente), 17-22 `AMMF03`, 47-52 CIB, 53-60 Business ID, 61-90 código do lojista na adquirente (CNPJ) |
+| 1 | 5-79 nome fantasia, 80-154 razão social, 155-168 CNPJ/CPF |
+| 2 | 5-64 endereço, 65-124 complemento, 125-153 cidade, 154-155 UF, 156-165 CEP, 166-168 país (`076`) |
+| 3 | 5-8 MCC 1 (até 10 MCCs em 5-44), 46-104 agregador e nome Base II (80-104), 105 tipo de pessoa (`0` jurídica, `1` física), 161-168 data de credenciamento `yyyyMMdd` |
+| 4 | 5-10 BIN, 11-25 Card Acceptor ID (CNPJ, igual ao DE 42 e ao TC 05 TCR 1); até 7 pares |
+
+Retorno, um registro por lojista: 47-48 tipo (`ID` aceito, `RJ` recusado), 49-54 CIB, 55-62 Business ID, 63-92
+código do lojista. **ID**: 93-107 código AMMF atribuído pela Visa. **RJ**: 93-113 os 21 indicadores de recusa
+(`1` = erro: CIB, BID, MID, nome fantasia, razão social, CNPJ/CPF, endereço, cidade, UF, CEP, país, MCC, BIN, Card
+Acceptor ID, agregador ID/nome/tipo, nome Base II, tipo de pessoa, nome corporativo, data de credenciamento) e 114-153
+a mensagem. O simulador confere o dígito do CNPJ/CPF, a UF, o CEP de 8 dígitos e o MCC na tabela da Visa.
+
+A compensação marca cada venda como de lojista cadastrado ou não (`base2_settlement.merchant_registered`); a venda
+de lojista sem cadastro aparece no monitor (na Visa real fica sujeita a sanção do programa de lojistas).
